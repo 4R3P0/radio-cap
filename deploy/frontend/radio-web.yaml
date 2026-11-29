@@ -1,0 +1,194 @@
+# Remote radio UI on k3s/k8s — nginx pod (Longhorn PVC dist) + Service + same-origin
+# bridge proxy. This is the reference deployment used by the author; adapt the
+# placeholders (marked <...>) to your cluster.
+#
+# Why a Longhorn PVC instead of an image: the SPA is a static build
+# (web/dist). Keeping it on a per-app PVC means a rebuild
+# (bin/build_radio_web.sh) + publish refreshes the UI with no image build,
+# no registry push, no rollout — and the pod can schedule on any node.
+#
+# Why a /bridge-api/ same-origin proxy: the SPA talks to the edge radio-bridge
+# JSON API. Proxying it same-origin means no CORS and no second host.
+#
+# The Service defaults to ClusterIP. Flip to NodePort for LAN access with zero
+# external dependencies, or add an Ingress + cert-manager Certificate for a
+# public name (both commented at the bottom).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: radio
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: radio-web-nginx
+  namespace: radio
+data:
+  default.conf: |
+    server {
+      listen 80;
+      server_name _;
+      root /usr/share/nginx/html;
+      index index.html;
+
+      # the edge box's radio-bridge (live plane) — same-origin proxy so the
+      # SPA needs no CORS and no second host. LAN only.
+      location /bridge-api/ {
+        proxy_pass http://<EDGE_BRIDGE_HOST>:8891/;   # e.g. 192.168.x.y:8891
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 60s;
+      }
+
+      # hashed build assets: cache hard
+      location /assets/ {
+        add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+      }
+
+      # PWA manifest — nginx's default mime.types does not map .webmanifest
+      # (comes back octet-stream, Chrome can reject that for install)
+      location = /manifest.webmanifest {
+        default_type application/manifest+json;
+        add_header Cache-Control "public, max-age=600";
+        try_files $uri =404;
+      }
+      # PWA icons: static, cache a day
+      location ~ ^/(icons/|apple-touch-icon\.png) {
+        add_header Cache-Control "public, max-age=86400";
+        try_files $uri =404;
+      }
+
+      # SPA fallback for any deep link
+      location / {
+        add_header Cache-Control "no-cache";
+        try_files $uri $uri/ /index.html;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: radio-web
+  namespace: radio
+  labels:
+    app: radio-web
+    app.kubernetes.io/part-of: id5100-web-head
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: radio-web
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+  template:
+    metadata:
+      labels:
+        app: radio-web
+    spec:
+      # No nodeSelector: content lives on a Longhorn PVC, so the pod can
+      # schedule on any node and survives a node drain.
+      containers:
+      - name: web
+        image: nginx:1.27-alpine
+        imagePullPolicy: IfNotPresent
+        ports:
+        - containerPort: 80
+          name: http
+          protocol: TCP
+        resources:
+          limits:
+            cpu: 200m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 32Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+        # Ready only once the PVC has content (index.html present), so a
+        # rollout never serves an empty site while the publish is in flight.
+        readinessProbe:
+          exec:
+            command: ["sh", "-c", "test -f /usr/share/nginx/html/index.html"]
+          initialDelaySeconds: 2
+          periodSeconds: 5
+        volumeMounts:
+        - name: dist
+          mountPath: /usr/share/nginx/html
+        - name: nginxcfg
+          mountPath: /etc/nginx/conf.d/default.conf
+          subPath: default.conf
+          readOnly: true
+      volumes:
+      - name: dist
+        persistentVolumeClaim:
+          claimName: radio-web-site
+      - name: nginxcfg
+        configMap:
+          name: radio-web-nginx
+          defaultMode: 420
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: radio-web
+  namespace: radio
+  labels:
+    app: radio-web
+spec:
+  type: ClusterIP
+  # For LAN access with no external deps, use:
+  #   type: NodePort
+  #   and read the assigned nodePort from `kubectl -n radio get svc radio-web`
+  selector:
+    app: radio-web
+  ports:
+  - name: http
+    port: 80
+    targetPort: 80
+    protocol: TCP
+---
+# Public name + TLS (optional): needs a DNS A record for <YOUR_DOMAIN> plus a
+# cert-manager ClusterIssuer (e.g. Let's Encrypt with a DNS-01 solver so no
+# public HTTP-01 check is required).
+# apiVersion: cert-manager.io/v1
+# kind: Certificate
+# metadata:
+#   name: radio-web-tls
+#   namespace: radio
+# spec:
+#   secretName: radio-web-tls
+#   dnsNames:
+#   - <YOUR_DOMAIN>
+#   issuerRef:
+#     name: <YOUR_CLUSTER_ISSUER>
+#     kind: ClusterIssuer
+# ---
+# apiVersion: networking.k8s.io/v1
+# kind: Ingress
+# metadata:
+#   name: radio
+#   namespace: radio
+#   labels:
+#     app.kubernetes.io/part-of: id5100-web-head
+# spec:
+#   ingressClassName: traefik   # your ingress class
+#   rules:
+#   - host: <YOUR_DOMAIN>
+#     http:
+#       paths:
+#       - path: /
+#         pathType: Prefix
+#         backend:
+#           service:
+#             name: radio-web
+#             port:
+#               number: 80
+#   tls:
+#   - hosts: [<YOUR_DOMAIN>]
+#     secretName: radio-web-tls

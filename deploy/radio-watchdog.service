@@ -1,0 +1,42 @@
+# ID-5100 base/head USB-link watchdog (CP210x EPROTO-wedge detection + auto-repair).
+# Runs on the edge box next to radio-bridge. Watches the bridge's /json/state
+# rates plus the kernel ring for the cp210x -121 pattern; repairs a wedged
+# base side via a per-incident ladder (L1: restart radio-bridge, L2: soft USB
+# re-plug of the base adapter) capped by an incident breaker (2 fixes).
+#
+# Replace $INSTALL_USER / $INSTALL_DIR before installing (see
+# bin/install_radio_watchdog.sh). The service user needs passwordless sudo
+# for: systemctl restart|stop|start radio-bridge, dmesg, and a 0/1 write to
+# /sys/bus/usb/devices/<base-leaf>/authorized (see the installer header).
+#
+# Optional: high-severity Matrix alerting via <repo>/watchdog_notify.json
+# (placeholder template in watchdog/watchdog_notify.example.json, chmod 600).
+# Without it the watchdog runs identically and the notify path is a silent
+# no-op. The file is git-ignored (it holds a bot token).
+#
+# Runtime state (watchdog_state.json, watchdog_alerts.jsonl, .watchdog.lock)
+# is written to the repo root and git-ignored. BASE_DIR is derived from the
+# script location, so the unit works from any clone path.
+
+[Unit]
+Description=ID-5100 base/head USB-link watchdog (CP210x EPROTO-wedge detection + auto-repair)
+After=radio-bridge.service network.target
+Wants=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=$INSTALL_USER
+Group=$INSTALL_USER
+WorkingDirectory=$INSTALL_DIR
+ExecStart=/usr/bin/python3 $INSTALL_DIR/watchdog/radio_link_watchdog.py
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=radio-watchdog
+SupplementaryGroups=tty dialout
+
+[Install]
+WantedBy=multi-user.target

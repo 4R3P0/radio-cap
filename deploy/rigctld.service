@@ -1,0 +1,43 @@
+# Hamlib rigctld for the Icom ID-5100 (CI-V over the FTDI USB-serial).
+#
+# Single owner of the CI-V port. Everything talks to the rig through this
+# daemon: the radio_bridge.py control plane (same host) and, for local CLI
+# work, `rigctl -m 2` on the edge box (NET model 2, default 127.0.0.1:4532).
+#
+# Port: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_<YOUR_FTI_SERIAL>-if00-port0
+# — the FTDI's USB serial number (find it with `ls /dev/serial/by-id/`),
+# stable across reboots. The CI-V adapter moved hubs on 2026-10-31 (ttyUSB2 -> ttyUSB3
+# and later renumberings), so /dev/ttyUSBX must NEVER be used here: the
+# by-id symlink tracks the adapter by identity, not plug order.
+#
+# Flags: -m 3071 -r <your FTDI by-id> -s 19200 -c 0x8C
+# (CI-V address 0x8C, 19200 baud — both confirmed working against the rig).
+# Deviation from the bare command: -T 127.0.0.1 binds the command socket to
+# localhost only (unauthenticated rig control should not sit on the LAN);
+# the bridge proxies it into the auth-gated web API. Drop -T to expose it.
+#
+# While the radio is unpowered rigctld will fail to open the rig and exit;
+# RestartSec + StartLimitIntervalSec=0 make the unit retry forever (same
+# pattern as radio-bridge) so the rig comes back with the base power.
+
+[Unit]
+Description=Hamlib rigctld daemon for Icom ID-5100 (CI-V, FTDI by-id)
+After=network.target
+Wants=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=$INSTALL_USER
+Group=$INSTALL_USER
+WorkingDirectory=$INSTALL_DIR
+ExecStart=/usr/local/bin/rigctld -m 3071 -r /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_<YOUR_FTI_SERIAL>-if00-port0 -s 19200 -c 0x8C -T 127.0.0.1 -v
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rigctld
+
+[Install]
+WantedBy=multi-user.target

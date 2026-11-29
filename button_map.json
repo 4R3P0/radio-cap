@@ -1,0 +1,138 @@
+{
+ "0x05": {
+  "name": "SELECT (scr-dependent)",
+  "notes": "verified: <<Rept Mode>> on scr 05; 347x most-used; verified 2026-11-04: PHYSICAL A BUTTON on scr 02 (A/B single-watch channel switch, capture bridge_20261103_205551 'SWITCH TO VFO B') \u2014 the scr 01 form is its 9ms bounce ghost"
+ },
+ "0x06": {
+  "name": "PHYSICAL B BUTTON (scr 01) \u2014 A/B channel switch",
+  "notes": "verified 2026-11-04: switches active VFO A->B in single watch; base ack 0067 00 + display retransmit 12ms; capture bridge_20261103_205551 'SWITCH TO VFO B' step 'B'"
+ },
+ "0x07": {
+  "name": "SELECT (Rept submenu)",
+  "notes": "verified: Repeater Mode submenu, scr 05; 149x"
+ },
+ "0x08": {
+  "name": "",
+  "notes": ""
+ },
+ "0x09": {
+  "name": "Others > Repeater Mode",
+  "notes": "verified: menu item on scr 06; 34x"
+ },
+ "0x0a": {
+  "name": "",
+  "notes": ""
+ },
+ "0x0b": {
+  "name": "",
+  "notes": ""
+ },
+ "0x0c": {
+  "name": "",
+  "notes": ""
+ },
+ "0x0d": {
+  "name": "",
+  "notes": ""
+ },
+ "0x0e": {
+  "name": "",
+  "notes": ""
+ },
+ "0x0f": {
+  "name": "UP? (unverified)",
+  "notes": "old label, direction was wrong when set"
+ },
+ "0x12": {
+  "name": "FUNC / RPT softkey (scr 03)",
+  "notes": "verified 10-24 'XBAND RPT OFF': RPT softkey on status screen; tap1 wakes/brightens (no echo), tap2 selects -> Exit dialog; 0x10 ghost follows fast taps (no echo)"
+ },
+ "0x13": {
+  "name": "MAIN DIAL (encoder: up/down)",
+  "notes": "rotary main dial emits one 2-byte encoder event per click: type 0x13, dir 0xef = DOWN, dir 0xf0 = UP (no press/release, no release frame). Captured verbatim bridge_20261107_153513 'Main Dial'. Steps the active/main memory channel; base answers with a 00/99 compact memory-name line on every step."
+ },
+ "0x14": {
+  "name": "",
+  "notes": ""
+ },
+ "0x15": {
+  "name": "",
+  "notes": ""
+ },
+ "0x16": {
+  "name": "",
+  "notes": ""
+ },
+ "0x17": {
+  "name": "",
+  "notes": ""
+ },
+ "0x1a": {
+  "name": "",
+  "notes": ""
+ },
+ "0x37": {
+  "name": "",
+  "notes": ""
+ },
+ "0x38": {
+  "name": "",
+  "notes": ""
+ },
+ "0x39": {
+  "name": "",
+  "notes": ""
+ },
+ "0x3c": {
+  "name": "",
+  "notes": ""
+ },
+ "0x3d": {
+  "name": "",
+  "notes": ""
+ },
+ "0x51": {
+  "name": "",
+  "notes": ""
+ },
+ "0x69": {
+  "name": "",
+  "notes": ""
+ },
+ "0x6a": {
+  "name": "",
+  "notes": ""
+ },
+ "0x6c": {
+  "name": "",
+  "notes": ""
+ },
+ "0x75": {
+  "name": "",
+  "notes": ""
+ },
+ "0x77": {
+  "name": "",
+  "notes": ""
+ },
+ "0x9b": {
+  "name": "YES / OK confirm",
+  "notes": "verified: 'Yes' dialog -> RPT ON (was wrongly 'EXIT')"
+ },
+ "0x9c": {
+  "name": "",
+  "notes": ""
+ },
+ "0xcd": {
+  "name": "",
+  "notes": ""
+ },
+ "0x01": {
+  "name": "SELECT / Menu (scr 03)",
+  "notes": "verified 10-24: Menu softkey + Others item"
+ },
+ "0x02": {
+  "name": "btn_02",
+  "notes": "appears as a screen-context byte (scr 02) in 4h capture"
+ }
+}

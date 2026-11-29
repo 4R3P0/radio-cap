@@ -1,0 +1,6 @@
+{
+  "homeserver": "https://matrix.example.org",
+  "room_id": "!YOUR_ROOM_ID:matrix.example.org",
+  "token": "syt_REPLACE_WITH_BOT_TOKEN_Element_Settings_Advanced_Use_in_developer_tools",
+  "user_id": "@your_bot:matrix.example.org"
+}

@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Runtime / generated (not source)
+captures/
+*.log
+*.pid
+
+# Raw capture data / ground-truth dumps (regenerable; local disk, later in DB)
+buttons.jsonl
+buttons.events.jsonl
+head_events.json
+base_events.json
+frames.jsonl
+baseline.jsonl
+live.jsonl
+base_raw.bin
+head_raw.bin
+base_chunks.json
+head_chunks.json
+
+# Backups / stray duplicates
+*.bak_*
+bm.json
+macros.json.ok
+tail_frames.txt
+buttons_log.txt
+
+# web/ build artifacts + secrets (build on the edge box; dist served via hostPath)
+web/node_modules/
+web/dist/
+web/.env
+port_roles.json
+
+# Watchdog runtime state + credentials (per-install; never commit)
+watchdog_state*.json
+watchdog_alerts.jsonl
+.watchdog.lock
+.watchdog_jwt
+watchdog_notify.json
+vfo_state.json

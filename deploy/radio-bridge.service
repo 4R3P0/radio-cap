@@ -1,0 +1,29 @@
+# Icom ID-5100 base/head active serial bridge (remote head emulation).
+# Runs as the $INSTALL_USER user (dialout group is required to open /dev/ttyUSB*).
+# --auto re-detects which adapter is base vs head at every start, so the unit
+# survives the CP2102 ttyUSB0/1 order swap across reboots. While the radio is
+# unpowered, --auto exits low-confidence and the unit backs off (RestartSec) and
+# keeps retrying (StartLimitIntervalSec=0), i.e. it waits for the hardware.
+# The default StopSignal is SIGTERM (graceful); TimeoutStopSec bounds the release.
+
+[Unit]
+Description=Icom ID-5100 base/head serial bridge (remote head emulation)
+After=network.target
+Wants=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=$INSTALL_USER
+Group=$INSTALL_USER
+WorkingDirectory=$INSTALL_DIR
+ExecStart=/usr/bin/python3 $INSTALL_DIR/radio_bridge.py run --auto
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=radio-bridge
+
+[Install]
+WantedBy=multi-user.target

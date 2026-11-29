@@ -1,0 +1,13 @@
+# Mobilinkd TNC3 (USB CDC serial, replaces the retired Bluetooth SPP port).
+# Stable symlink /dev/tnc3 so systemd units never depend on ttyACM numbering.
+# Matches by USB idVendor 0483 (ST Microelectronics) / idProduct 5740
+# (Virtual COM Port) — the TNC3 enumerates as a plain USB-CDC device.
+#
+# 99-z* sorts AFTER 99-com.rules (which 0666s ttyACM*), so our MODE here
+# is final: root:dialout 0660. Put the aprs-gate user in dialout; it then opens
+# /dev/tnc3 directly (group-openable 0660) — no sudo proxy.
+#
+# Verify after plugging in:  udevadm test /sys/class/tty/ttyACM0 | grep LINK
+# Install: sudo install -o root -g root -m 644 deploy/99-z-tnc3.rules
+#                /etc/udev/rules.d/ && sudo udevadm control --reload-rules
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", TAG+="systemd", SYMLINK+="tnc3", OWNER="root", GROUP="dialout", MODE="0660"

@@ -1,0 +1,759 @@
+/* Icom ID-5100 web head UI — design tokens + structure.
+   Dark panel-grid theme with tabular-nums KPIs and pill status indicators. */
+:root {
+  --bg: #0b0f14;
+  --panel: #121922;
+  --panel-2: #182230;
+  --line: #223041;
+  --text: #dbe4ee;
+  --muted: #8ba1b7;
+  --accent: #38bdf8;
+  --green: #34d399;
+  --amber: #fbbf24;
+  --red: #f87171;
+  --violet: #a78bfa;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Inter', sans-serif;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1 { font-size: 20px; margin: 0 0 4px; }
+h2 { font-size: 15px; margin: 0 0 10px; color: var(--text); }
+h3 { font-size: 13px; margin: 0 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+
+/* ---------- top bar ---------- */
+.topbar {
+  display: flex; align-items: center; gap: 24px;
+  padding: 12px 24px; border-bottom: 1px solid var(--line);
+  background: linear-gradient(180deg, #101823, #0d131b);
+  position: sticky; top: 0; z-index: 10;
+}
+.topbar .brand { font-weight: 700; font-size: 15px; color: var(--text); }
+.topbar .brand span { color: var(--accent); }
+.topbar .meta { margin-left: auto; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 12px; }
+.topbar .meta span.dim { opacity: .45; transition: opacity .15s ease; }
+
+/* ---------- page scaffold ---------- */
+.page { max-width: 1280px; margin: 0 auto; padding: 20px 24px 60px; }
+.page-head { display: flex; align-items: baseline; gap: 14px; margin-bottom: 16px; }
+.page-head p { margin: 0; color: var(--muted); font-size: 13px; }
+
+.grid { display: grid; gap: 14px; }
+.cols-4 { grid-template-columns: repeat(4, 1fr); }
+.cols-3 { grid-template-columns: repeat(3, 1fr); }
+.cols-2 { grid-template-columns: repeat(2, 1fr); }
+.row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 1200px) { .cols-4 { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 1000px) { .cols-3, .cols-2 { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .row-2 { grid-template-columns: 1fr; } }
+@media (max-width: 520px) { .cols-4 { grid-template-columns: 1fr; } }
+
+/* ---------- card / KPI ---------- */
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+.kpi .label { font-size: 12px; color: var(--muted); font-weight: 600; display: flex; align-items: center; }
+.kpi .value { font-size: 28px; font-weight: 700; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+.kpi .sub { font-size: 12px; color: var(--muted); min-height: 16px; }
+.panel-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.panel-head h2 { margin: 0; }
+.section-gap { margin-top: 14px; }
+
+/* ---------- pills / dots ---------- */
+.pill { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+.pill.green { background: rgba(52, 211, 153, .12); color: var(--green); }
+.pill.amber { background: rgba(251, 191, 36, .12); color: var(--amber); }
+.pill.red { background: rgba(248, 113, 113, .14); color: var(--red); }
+.pill.offline { background: rgba(139, 161, 183, .15); color: var(--muted); }
+.pill.violet { background: rgba(167, 139, 250, .14); color: var(--violet); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.pulse { animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+/* ---------- table ---------- */
+table.data { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.data th {
+  text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase;
+  letter-spacing: .05em; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap;
+}
+table.data td { padding: 8px 10px; border-bottom: 1px solid rgba(34, 48, 65, .55); white-space: nowrap; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+td.mono, .mono { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace; font-size: 12.5px; }
+.scroll-y { max-height: 360px; overflow-y: auto; }
+.scroll-y::-webkit-scrollbar { width: 8px; }
+.scroll-y::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+
+.event-inj { color: var(--violet); }
+.event-phys { color: var(--text); }
+.event-cmd { color: var(--amber); }
+.tag { font-size: 10.5px; font-weight: 700; padding: 1px 7px; border-radius: 999px; text-transform: uppercase; letter-spacing: .04em; }
+.tag.inj { background: rgba(167, 139, 250, .14); color: var(--violet); }
+.tag.phys { background: rgba(56, 189, 248, .12); color: var(--accent); }
+.tag.cmd { background: rgba(251, 191, 36, .12); color: var(--amber); }
+
+/* ---------- controls ---------- */
+.controls { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; }
+.controls input {
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 10px; font-size: 13px; outline: none; font-family: inherit;
+}
+.controls input:focus { border-color: var(--accent); }
+.btn {
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 12px; font-size: 13px; font-weight: 600; cursor: pointer;
+  transition: border-color .12s, background .12s;
+}
+.btn:hover:not(:disabled) { border-color: var(--accent); }
+.btn:disabled { opacity: .5; cursor: default; }
+.btn.primary { background: var(--accent); color: #04121b; border-color: var(--accent); }
+.btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
+.btn.danger { border-color: var(--red); color: var(--red); }
+.btn.danger:hover:not(:disabled) { background: rgba(248,113,113,.1); }
+.chip {
+  display: inline-flex; flex-direction: column; align-items: center; gap: 2px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; cursor: pointer;
+  background: var(--panel-2); color: var(--text); font-size: 12px; font-weight: 600; min-width: 74px;
+}
+.chip:hover { border-color: var(--accent); }
+.chip small { color: var(--muted); font-weight: 500; font-family: ui-monospace, Menlo, monospace; }
+.chip-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ---------- the chip row (MODE · VOX · TONE · SQL TYPE · DUAL WATCH · XBAND RPT) ----------
+   A grid of six equal fluid columns (the hud's width is shared, so the row
+   always fits at any viewport). Every column reserves the same fixed-height
+   selector band (.sels) under its button, so a tone/DCS/mode picker opening
+   under any chip changes neither a sibling's width nor the row's height —
+   the layout cannot reflow or make the deck below jump. */
+.chipgrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  column-gap: 8px; row-gap: 0;
+  justify-content: start; margin-top: 18px;
+}
+.chipcol { min-width: 0; }
+.chipcol .cbtn {
+  width: 100%;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 6px; cursor: pointer;
+  background: var(--panel-2); color: var(--text); font-size: 12px; font-weight: 600;
+  line-height: 1.15; white-space: nowrap;
+}
+.chipcol .cbtn:hover:not(:disabled) { border-color: var(--accent); }
+.chipcol .cbtn:disabled { opacity: .5; cursor: default; }
+.chipcol .cbtn small { color: var(--muted); font-weight: 500; font-size: 10px;
+  font-family: ui-monospace, Menlo, monospace; }
+.chipcol.on .cbtn { border-color: var(--green); background: rgba(52,211,153,.08); color: var(--green); }
+.chipcol.on .cbtn small { color: var(--green); opacity: .8; }
+/* the reserved selector band — ALWAYS rendered, fixed height. Tallest
+   content any chip ever shows is the 5-row mode picker (~143px), so a
+   152px band fits every state (incl. the 4-row SQL picker and TONE's two
+   stacked selects) with margin and the grid row can never grow. */
+.chipcol .sels {
+  height: 152px; margin-top: 6px;
+  display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 8px;
+  position: relative;
+}
+/* a tone/code picker: label on top, select below */
+.chipcol .selwrap {
+  display: flex; flex-direction: column; align-items: stretch; gap: 3px;
+}
+.chipcol .selwrap > span {
+  font-size: 9px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--muted); text-align: center;
+}
+.chipcol .selwrap select,
+.chipcol .seltypes .seltype-opt {
+  width: 100%; box-sizing: border-box;
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 6px; padding: 4px 5px; font-size: 12px; outline: none;
+  font-family: inherit; cursor: pointer;
+}
+.chipcol .selwrap select:focus { border-color: var(--accent); }
+.chipcol .selwrap select:disabled { opacity: .5; cursor: default; }
+/* the SQL type picker (TSQL / CSQL / DSQL / OFF) that drops under SQL TYPE */
+.chipcol .seltypes {
+  display: flex; flex-direction: column; gap: 4px;
+  animation: selsel-reveal .12s ease;
+}
+.chipcol .seltypes .seltype-opt {
+  display: flex; align-items: center; justify-content: center; padding: 4px;
+  font-size: 11.5px; font-weight: 600; letter-spacing: .04em;
+  transition: border-color .1s, background .1s;
+}
+.chipcol .seltypes .seltype-opt:hover:not(:disabled) { border-color: var(--accent); }
+.chipcol .seltypes .seltype-opt:disabled { opacity: .4; cursor: default; }
+.chipcol .seltypes .seltype-act { border-color: var(--green); color: var(--green);
+  background: rgba(52,211,153,.08); }
+.chipcol .seltypes .seltype-off { border-color: var(--red); color: var(--red);
+  background: rgba(248,113,113,.08); }
+@keyframes selsel-reveal { from { opacity: 0; } to { opacity: 1; } }
+@media (max-width: 560px) {
+  .chipgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); justify-content: stretch; }
+}
+
+/* ---------- status / empty / note ---------- */
+.status-line { font-size: 12px; color: var(--muted); margin-bottom: 0; }
+.status-line .ok { color: var(--green); }
+.empty { padding: 34px 20px; text-align: center; color: var(--muted); }
+.empty strong { color: var(--text); display: block; margin-bottom: 6px; font-size: 14px; }
+.empty code { background: var(--panel-2); padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+.note { font-size: 12px; color: var(--muted); margin-top: 10px; line-height: 1.5; }
+.note.warn { color: var(--amber); }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.dim { opacity: .45; pointer-events: none; transition: opacity .15s ease; }
+
+/* ---------- login (history auth) ---------- */
+.login-form { width: 100%; max-width: 340px; }
+.login-form .field { display: block; margin-bottom: 12px; }
+.login-form .field span { display: block; font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 5px; }
+.login-form .field input {
+  width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 9px 11px; font-size: 14px; outline: none;
+}
+.login-form .field input:focus { border-color: var(--accent); }
+.login-err {
+  background: rgba(248,113,113,.12); color: var(--red); border: 1px solid rgba(248,113,113,.4);
+  border-radius: 8px; padding: 9px 11px; font-size: 12.5px; margin-bottom: 12px;
+}
+
+/* ---------- on-screen buffer (live LCD mirror) ---------- */
+.onscreen { margin-top: 14px; }
+.onscreen .lcd {
+  background: #0a1208;
+  border: 1px solid rgba(52, 211, 153, .35);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  box-shadow: inset 0 0 24px rgba(52, 211, 153, .06);
+}
+/* Fixed-height rows: the LCD always renders the same number of slots, so
+   the box never grows/shrinks as fields flash in and out. */
+.onscreen .lcd-row {
+  display: flex; align-items: center; gap: 10px;
+  height: 27px; min-height: 27px;
+  overflow: hidden;
+}
+.onscreen .lcd-row .k {
+  flex: 0 0 auto; font-size: 10px; font-weight: 700; letter-spacing: .06em;
+  text-transform: uppercase; color: rgba(52, 211, 153, .5); min-width: 62px;
+}
+.onscreen .lcd-row .v {
+  flex: 1 1 auto; font-size: 15px; line-height: 1.15; font-weight: 600;
+  color: #b8f5c8; text-shadow: 0 0 6px rgba(52, 211, 153, .45);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.onscreen .lcd-row .v.big { font-size: 40px; letter-spacing: .01em; }
+/* memory-channel name on the big main line: the name takes the frequency's
+   slot, so it's slightly smaller + tighter and the row reads as a channel
+   label rather than a number (mode drops out — the green MODE chip shows it). */
+.onscreen .lcd-row .v.big.mem { font-size: 30px; line-height: 1.05;
+  letter-spacing: .02em; padding-top: 4px; }
+/* the main VFO row carries double-size numbers — the row is taller than the
+   others accordingly (constant, like every LCD slot). */
+.onscreen .lcd-row-main { height: 46px; min-height: 46px; }
+/* Status row: the four status pills live in-line here. Taller than a data row
+   and no ellipsis (the pill flex-row decides its own width). */
+.onscreen .lcd-row-status { height: auto; min-height: 24px; overflow: visible; }
+.onscreen .lcd-row-status .v.statusrow {
+  display: inline-flex; flex-wrap: wrap; gap: 5px; align-items: center;
+  white-space: normal; overflow: visible; text-shadow: none; font-weight: 400;
+}
+.onscreen .lcd-row .v.dim { color: #8fe0a3; font-size: 13.5px; }
+.onscreen .lcd-row .v.ph { color: rgba(184, 245, 200, .28); font-weight: 400; }
+.onscreen .lcd-row .age {
+  flex: 0 0 auto; font-size: 10.5px; color: rgba(52, 211, 153, .45);
+  font-variant-numeric: tabular-nums;
+}
+.onscreen .softrow { display: flex; gap: 6px; flex-wrap: wrap; }
+.onscreen .softkey {
+  border: 1px solid rgba(52, 211, 153, .3); border-radius: 5px;
+  padding: 1px 8px; font-size: 12px; color: #b8f5c8; background: rgba(52,211,153,.06);
+}
+.onscreen .rpt-on { color: var(--amber); text-shadow: 0 0 8px rgba(251,191,36,.6); }
+.onscreen .lcd-row .v.act { color: #ffd9a0; text-shadow: 0 0 6px rgba(251,191,36,.45); }
+/* VFO-wheel write results riding the action row (brief, auto-cleared):
+   ok = green, failed = red. */
+.onscreen .lcd-row .v.act-ok { color: #b8f5c8; text-shadow: 0 0 6px rgba(52,211,153,.55); }
+.onscreen .lcd-row .v.act-err { color: #ffb4b4; text-shadow: 0 0 6px rgba(248,113,113,.6); }
+/* CI-V locked (X-band RPT): hold the last VFO/mode data, dimmed — the head
+   shows the frozen snapshot instead of blanking. */
+.onscreen .lcd-stale { opacity: .45; }
+.onscreen .chipgrid.stale .cbtn,
+.onscreen .chipgrid.stale .cbtn small { opacity: .55; }
+.onscreen .chipcol.on.stale .cbtn { opacity: 1; }
+.onscreen .chipcol.on.stale .cbtn small { opacity: .8; }
+/* the active cross-band RPT chip: green border + glow so it's obvious ON */
+.onscreen .chipcol.on .cbtn {
+  border-color: var(--green);
+  box-shadow: 0 0 10px rgba(52,211,153,.55), inset 0 0 8px rgba(52,211,153,.15);
+}
+.onscreen .levels-strip.stale,
+.onscreen .head-knob.stale { opacity: .5; }
+.onscreen .head-knob.stale .knob-wrap { pointer-events: none; }
+.note.src { margin-top: 8px; }
+
+/* ---------- rig (CI-V) control surface ---------- */
+.rig-sec { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.rig-sec:first-child { margin-top: 4px; padding-top: 0; border-top: none; }
+.rig-sec h3 { font-size: 11px; font-weight: 700; letter-spacing: .07em;
+  text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+.field.inline { display: inline-flex; flex-direction: column; gap: 4px; margin-right: 10px; vertical-align: top; }
+.field.inline > span { font-size: 10.5px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+.field.inline input, .field.inline select {
+  background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+  border-radius: 8px; padding: 6px 9px; font-size: 13px; outline: none; font-family: inherit;
+}
+.field.inline select:focus, .field.inline input:focus { border-color: var(--accent); }
+.field.inline input[disabled], .field.inline select[disabled] { opacity: .5; }
+.freqrow { display: inline-flex; gap: 6px; align-items: center; }
+.freqrow input { width: 118px; font-variant-numeric: tabular-nums; }
+.chip-on { border-color: var(--green); background: rgba(52,211,153,.08); color: var(--green); }
+.chip-on small { color: var(--green); opacity: .8; }
+.rig-levels { display: none; }  /* levels moved to the head-top knob strip */
+
+/* ---------- frequency knob ---------- */
+.knob-row { display: flex; gap: 22px; align-items: flex-start; }
+@media (max-width: 800px) { .knob-row { flex-direction: column; } }
+.knob-wrap { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.knob {
+  position: relative; width: 150px; height: 150px; border-radius: 50%;
+  background:
+    radial-gradient(circle at 32% 28%, #46526b 0%, #2a3247 42%, #1a2033 78%, #11151f 100%);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 14px rgba(0,0,0,.45), inset 0 1px 2px rgba(255,255,255,.08);
+  cursor: grab; outline: none; touch-action: none; user-select: none;
+  transition: border-color .12s, box-shadow .12s;
+}
+.knob:focus-visible { border-color: var(--accent); }
+.knob-on { cursor: grabbing; border-color: var(--accent);
+  box-shadow: 0 4px 18px rgba(0,0,0,.5), 0 0 0 3px rgba(251,146,60,.18), inset 0 1px 2px rgba(255,255,255,.08); }
+.knob-writ .knob-unit { color: var(--amber); }
+.knob-rot { position: absolute; inset: 7px; border-radius: 50%; will-change: transform; }
+.knob-tick { position: absolute; left: 50%; top: 0; width: 2px; height: 9px;
+  margin-left: -1px; border-radius: 1px; background: #5a6a8a; opacity: .8; }
+.knob-pointer { position: absolute; left: 50%; top: 0; width: 5px; height: 22px;
+  margin-left: -2.5px; border-radius: 3px;
+  background: var(--amber); box-shadow: 0 0 8px rgba(251,191,36,.7); }
+.knob-face { position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 2px; pointer-events: none; }
+.knob-mhz { font-size: 22px; font-weight: 700; letter-spacing: .01em;
+  font-variant-numeric: tabular-nums; color: var(--text);
+  text-shadow: 0 0 12px rgba(120,200,255,.25); }
+.knob-unit { font-size: 10px; font-weight: 700; letter-spacing: .14em;
+  text-transform: uppercase; color: var(--muted); }
+/* tap-to-type overlay: a plain (non-rotating) tap on the knob opens an
+   inline MHz entry over its face — inputmode=decimal summons the phone
+   10-key pad (digits + dot only). ALWAYS RENDERED (opacity-hidden when
+   closed) so openType() can focus() it synchronously inside the tap's user
+   activation window — a display:none or mount-on-open variant loses the
+   window and iOS will not show the keyboard. pointer-events:none closed,
+   so the dial still gets every tap until it opens. */
+.knob-typing { border-color: var(--accent); }
+.knob-typing .knob-face { opacity: .18; }
+.knob-typing .knob-rot { opacity: .25; }
+.knob-type { position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 4px; z-index: 2;
+  background: radial-gradient(circle at 50% 45%, rgba(10,14,22,.72) 0%,
+    rgba(10,14,22,.9) 70%); border-radius: 50%; cursor: text;
+  opacity: 0; pointer-events: none; transition: opacity .1s; }
+.knob-type.open { opacity: 1; pointer-events: auto; }
+.knob-type small { font-size: 9px; font-weight: 700; letter-spacing: .12em;
+  text-transform: uppercase; color: var(--muted); }
+.knob-type-input {
+  width: 96px; padding: 6px 8px; text-align: center; font-size: 24px;
+  font-weight: 700; color: var(--text); background: rgba(4,8,14,.6);
+  border: 1px solid var(--accent); border-radius: 8px; outline: none;
+  font-variant-numeric: tabular-nums; box-shadow: 0 0 10px rgba(251,146,60,.35);
+}
+/* the dial's write/hint status (writing… → sent / failed, "(shift = fast)")
+   no longer sits under the knob — it surfaces briefly on the LCD action row
+   (.act-ok green, .act-err red). */
+
+/* (VFO2 tuning wheel removed 2026-11-05 — with the A/B single-watch switch
+   the Sub band is tuned by switching to B and using the main wheel; the
+   2nd-band VFO is only adjustable via CI-V sub_freq writes, which the main
+   wheel now covers once you're on that side.) */
+.knob-disabled { opacity: .45; cursor: default; }
+
+/* ---------- unified radio head ---------- */
+.head-top { display: flex; gap: 18px; align-items: flex-start; flex-wrap: wrap; }
+/* Levels: compact LEFT rail (vertical). Sits at its own compact height
+   (align-self: flex-start) so it never stretches the whole row tall. */
+/* the display flexes to fill the space between the left levels rail and the
+   right tuning knob(s) */
+.head-top .hud { flex: 1 1 380px; min-width: 300px; max-width: 640px; }
+.head-top .levels-strip {
+  flex: 0 0 auto; align-self: flex-start; order: -1;
+  display: flex; flex-direction: column; align-items: center;
+  gap: 6px; padding: 8px 7px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+}
+.head-top .levels-strip-title {
+  font-size: 10px; font-weight: 700; letter-spacing: .1em;
+  text-transform: uppercase; color: var(--muted); margin-top: 2px;
+}
+/* VFO2 (2nd band) strip: sits RIGHT of the display (before the tuning
+   knob), not leftmost like the VFO1 strip. order:0 keeps it in DOM position
+   (after .hud), so the base order:-1 is overridden. No active-band
+   highlight border (removed 2026-11-05) — the A/B chip shows the side. */
+.head-top .levels-strip.v2 {
+  order: 0;
+}
+/* (Violet active-band border removed 2026-11-05 — the levels knobs now have
+   the plain strip border in every state; the A/B switch chip indicates the
+   active channel in single watch.) */
+/* A/B channel switch: sits at the bottom of the VFO2 (v2) strip, below the
+   three level knobs. Two compact letter buttons in a row, the active one
+   highlighted. The strip is a fixed-column flex, so adding this row changes
+   nothing about the head's width (only this strip's own height, once). */
+.head-top .levels-strip .abchip {
+  display: flex; gap: 5px; margin-top: 2px; padding-top: 7px;
+  border-top: 1px solid var(--line); width: 100%;
+  justify-content: center;
+}
+/* Main-dial (Up/Down) chip at the BOTTOM of the numeric keypad, under
+   SET/CLR (it used to sit in the power row above the VFO wheel). Same
+   two-button form as the A/B chip; the keypad's grid flexes to absorb the
+   ~40px so the strip's fixed 275px height is unchanged. */
+.head-top .keypad-strip .numkey .abchip {
+  display: flex; gap: 5px; margin-top: 1px; padding-top: 7px;
+  border-top: 1px solid var(--line); width: 100%;
+  justify-content: center; flex: 0 0 auto;
+}
+/* V/M toggle's reserved band at the bottom of the VFO1 (left) levels strip —
+   the fixed-height slot it occupies (the V/M chip is constant content, but
+   the band keeps the strip height deterministic the way .abchip does). */
+.head-top .levels-strip .sels {
+  height: 34px; margin-top: 2px; padding-top: 7px;
+  border-top: 1px solid var(--line); width: 100%;
+  box-sizing: border-box;
+  display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
+}
+.head-top .levels-strip .abbtn {
+  width: 26px; min-width: 0; padding: 6px 0; font-size: 12px;
+  justify-content: center;
+  /* .cbtn's base styles are scoped to .chipcol — the ab chip lives in the
+     levels strip, so carry the same base look explicitly */
+  display: flex; align-items: center; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel-2); color: var(--text);
+  font-weight: 600; line-height: 1.15; white-space: nowrap; cursor: pointer;
+}
+.head-top .levels-strip .abbtn:hover:not(:disabled) { border-color: var(--accent); }
+.head-top .levels-strip .abbtn:disabled { opacity: .5; cursor: default; }
+.head-top .levels-strip .abbtn.is-on {
+  border-color: var(--green); color: var(--green);
+  background: rgba(52, 211, 153, .08);
+  box-shadow: 0 0 8px rgba(52, 211, 153, .4);
+}
+/* V/M soft-key toggle: two letter buttons (V = manual VFO, M = named
+   memory) in the XBAND RPT column's reserved band — the same two-button
+   form as the A/B switch, and the SAME green glow (`.is-on`) so the active
+   side reads the exact way A/B's active letter does. Sits in `.sels` (a
+   column of `.chipcol`), so `.cbtn` base is NOT in scope — carry the base
+   look explicitly, mirroring `.abbtn`. */
+.vmchip {
+  display: flex; gap: 5px; width: 100%;
+  align-items: flex-start; justify-content: center;
+}
+.vmchip .vmbtn {
+  width: 26px; min-width: 0; padding: 6px 0; font-size: 12px;
+  justify-content: center;
+  display: flex; align-items: center; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel-2); color: var(--text);
+  font-weight: 600; line-height: 1.15; white-space: nowrap; cursor: pointer;
+}
+.vmchip .vmbtn:hover:not(:disabled) { border-color: var(--accent); }
+.vmchip .vmbtn:disabled { opacity: .5; cursor: default; }
+.vmchip .vmbtn.is-on {
+  border-color: var(--green); color: var(--green);
+  background: rgba(52, 211, 153, .08);
+  box-shadow: 0 0 8px rgba(52, 211, 153, .4);
+}
+.head-top .head-knob {
+  flex: 0 0 auto; align-self: flex-start; /* pinned to the TOP of the column
+    — the power button sits at its head; the head row itself is flex-start too */
+  display: flex; flex-direction: column; align-items: center;
+}
+/* Main VFO tuning wheel: FIRST column — far left of the head. order:-2 puts
+   it ahead of the VFO1 levels strip (order:-1), so the head reads:
+   [VFO wheel | VFO1 levels | display | VFO2 levels | VFO2 wheel]. */
+/* Power button: top of the far-left (VFO-wheel) column — the head's
+   "power" stand-in (enables/disables auto-read). Small, circular-ish, lit
+   when auto-read is on. */
+.head-top .head-knob-main { order: -2; gap: 8px; }
+/* Power button at the top of the main-knob column (auto-read gate). */
+.head-top .power-row {
+  display: flex; align-items: center; gap: 6px;
+  width: 100%; justify-content: center;
+}
+/* Main-dial (Up/Down) chip now lives at the bottom of the numeric keypad:
+   its button styles (.abbtn) are scoped to .levels-strip, so carry the
+   identical base look here (and in the keypad scope above). */
+.head-top .keypad-strip .numkey .abbtn {
+  width: 26px; min-width: 0; padding: 6px 0; font-size: 12px;
+  justify-content: center;
+  display: flex; align-items: center; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel-2); color: var(--text);
+  font-weight: 600; line-height: 1.15; white-space: nowrap; cursor: pointer;
+}
+.head-top .keypad-strip .numkey .abbtn:hover:not(:disabled) { border-color: var(--accent); }
+.head-top .keypad-strip .numkey .abbtn:disabled { opacity: .5; cursor: default; }
+.head-top .power-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  font: inherit; font-size: 12px; font-weight: 700; letter-spacing: .04em;
+  padding: 6px 12px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--panel-2);
+  color: var(--text); transition: all .12s ease;
+}
+.head-top .power-btn span { line-height: 1; }
+.head-top .power-btn:not(:disabled):hover { border-color: var(--accent); }
+.head-top .power-btn.on {
+  border-color: rgba(52, 211, 153, .6); color: #34d399;
+  background: rgba(52, 211, 153, .10);
+  box-shadow: 0 0 8px rgba(52, 211, 153, .35);
+}
+.head-top .power-btn.off { color: var(--muted); }
+.head-top .power-btn.busy { opacity: .6; cursor: wait; }
+/* tuning step selector under the VFO wheel: pins the wheel's detent size */
+.head-top .tune-step {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 10px; font-weight: 700; letter-spacing: .06em;
+  color: var(--muted);
+}
+.head-top .tune-step select {
+  font: inherit; font-size: 11.5px; font-weight: 600;
+  color: var(--text); background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 6px;
+  padding: 3px 5px; cursor: pointer;
+}
+.head-top .tune-step select:focus { border-color: var(--accent); outline: none; }
+/* "Expand All" sub-menus: sits DIRECTLY under the VFO wheel (after the STEP
+   selector — the old writing/sent status divs that used to sit under the dial
+   are gone, so these take their space). Forces the Mode/Tone/SQL-Type chips to
+   show their pickers at once. Centered (the column is a centered flex) and
+   short so the whole head's width barely changes and the chips stay on one
+   line. */
+.head-top .expandbtn {
+  margin-top: 2px;
+  align-self: center;
+  font: inherit; font-size: 10.5px; font-weight: 700; letter-spacing: .05em;
+  text-transform: uppercase; white-space: nowrap;
+  padding: 4px 9px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
+}
+.head-top .expandbtn:hover { border-color: var(--accent); color: var(--text); }
+.head-top .expandbtn.on {
+  border-color: rgba(52, 211, 153, .6); color: #34d399;
+  background: rgba(52, 211, 153, .08);
+}
+/* Numeric frequency keypad: right edge of the head top, right of the VFO2
+   (sub) levels strip. Fixed height matches the main-VFO levels column on the
+   left (4 knobs ≈ 275px) so the head-top rails line up. The 3x4 grid of
+   equal keys flexes to fill the fixed height. */
+.head-top .keypad-strip {
+  flex: 0 0 auto; align-self: flex-start; order: 0;
+  width: 172px;
+  height: 275px;
+  display: flex; flex-direction: column;
+  padding: 8px 7px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+}
+.head-top .keypad-strip.stale { opacity: .5; }
+.numkey { flex: 1 1 auto; display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.numkey-disp {
+  font-size: 13px; font-weight: 700; letter-spacing: .04em; line-height: 1;
+  color: #b8f5c8; text-align: right; padding: 6px 7px;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: rgba(0, 0, 0, .35); min-height: 26px;
+  text-shadow: 0 0 6px rgba(52, 211, 153, .4);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.numkey-grid {
+  flex: 1 1 auto; display: grid; min-height: 0;
+  grid-template-columns: repeat(3, 1fr); grid-auto-rows: 1fr; gap: 5px;
+}
+.numkey .nkey {
+  font: inherit; font-size: 15px; font-weight: 700;
+  border: 1px solid var(--line); border-radius: 7px;
+  background: var(--panel-2); color: var(--text); cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  padding: 0; min-height: 0;
+}
+.numkey .nkey:hover:not(:disabled) { border-color: var(--accent); }
+.numkey .nkey:disabled { opacity: .45; cursor: default; }
+.numkey .nkey.set {
+  color: #34d399; border-color: rgba(52, 211, 153, .5);
+  background: rgba(52, 211, 153, .08);
+}
+.numkey .nkey.set:hover:not(:disabled) { box-shadow: 0 0 8px rgba(52, 211, 153, .35); }
+.numkey .nkey.util { color: var(--muted); font-size: 13px; }
+.numkey-foot { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.numkey-status {
+  font-size: 10px; font-weight: 600; min-height: 14px; text-align: center;
+  letter-spacing: .03em; color: var(--muted);
+}
+.numkey-status.ok { color: var(--green); }
+.numkey-status.err { color: var(--red); }
+@media (max-width: 1000px) {
+  .head-top .hud { max-width: none; }
+}
+@media (max-width: 860px) {
+  .head-top { justify-content: center; }
+  .head-top .head-knob { align-self: flex-start; }
+}
+/* Phone rotated to landscape: the two VFO knobs would otherwise
+   stack vertically (~300px tall) — and with the 152px reserved selector
+   slots under each chip, the head was ~440px, taller than a landscape
+   phone's reduced visible area (address bar eats ~40-80px, so 390 ->
+   ~310-350 visible). In landscape: knobs side by side, and the chip
+   selector slots + LCD rows compact — the whole head fits the height.
+   Portrait is untouched (slots keep their 152px, no shift there). */
+@media (orientation: landscape) and (max-height: 560px) {
+  .head-top { gap: 12px; }
+  .head-top .hud { flex: 1 1 240px; min-width: 200px; max-width: none; }
+  /* THE FIX: keep the VFO column VERTICAL (power / wheel / step / expand, one
+     control per row) exactly like the desktop. The old landscape rule forced
+     it to a single ~450px-wide row, which pushed the numeric keypad off the
+     end so it wrapped to a second row below the head and made the whole head
+     scroll vertically. */
+  .head-top .head-knob { flex-direction: column; gap: 7px; align-self: flex-start; }
+  /* The five columns are knife-edge at phone-landscape width, so slim the
+     keypad so every column — VFO column, VFO1 levels, display, VFO2 levels,
+     keypad — stays on ONE row. (Keys stay the same 3x4 grid; they just get a
+     little narrower.) */
+  .head-top .keypad-strip { width: 132px; }
+  .head-top .levels-strip { gap: 5px; padding: 6px 6px; }
+  /* selector band: left at its landscape value (74px) — this is the reserved
+     space where "Expand All" drops the Mode/Tone/SQL pickers, so it is NOT
+     shrunk here. */
+  .head-top .chipcol .sels { height: 74px; }
+  .lcd { padding: 10px 12px; }
+  .lcd-row { padding: 4px 0; min-height: 24px; }
+  /* Reclaim vertical room from SPACING ONLY (top bar / page / panel gaps) so
+     the whole head sits above the fold in a landscape phone — no vertical
+     scroll. No control, display, or picker height is touched. */
+  .topbar { padding: 5px 18px; }
+  .page { padding-top: 6px; }
+  .onscreen { margin-top: 2px; }
+  .head-top .chipgrid { margin-top: 8px; }
+}
+.head-top .knob-off {
+  width: 150px; height: 150px; border-radius: 50%;
+  border: 1px dashed var(--line); color: var(--muted);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px; letter-spacing: .06em;
+}
+/* mini level knobs (frequency-dial scaled down) */
+.level-knob-wrap { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.miniknob {
+  position: relative; width: 44px; height: 44px; border-radius: 50%;
+  background:
+    radial-gradient(circle at 32% 28%, #46526b 0%, #2a3247 42%, #1a2033 78%, #11151f 100%);
+  border: 1px solid var(--line);
+  box-shadow: 0 2px 8px rgba(0,0,0,.4), inset 0 1px 1px rgba(255,255,255,.08);
+  cursor: grab; outline: none; touch-action: none; user-select: none;
+  transition: border-color .12s;
+}
+.miniknob:focus-visible { border-color: var(--accent); }
+.miniknob:active { cursor: grabbing; }
+.miniknob-writ { border-color: var(--amber); }
+.miniknob-rot { position: absolute; inset: 3px; border-radius: 50%; will-change: transform; }
+.miniknob-pointer {
+  position: absolute; left: 50%; top: 0; width: 3px; height: 9px;
+  margin-left: -1.5px; border-radius: 2px;
+  background: var(--amber); box-shadow: 0 0 6px rgba(251,191,36,.7);
+}
+.miniknob-face {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  pointer-events: none;
+  font-size: 10.5px; font-weight: 700; color: var(--text);
+  font-variant-numeric: tabular-nums; text-shadow: 0 0 8px rgba(120,200,255,.25);
+}
+.miniknob-writ .miniknob-face { color: var(--amber); }
+.level-knob-name {
+  font-size: 9.5px; font-weight: 700; letter-spacing: .08em;
+  text-transform: uppercase; color: var(--muted); font-family: ui-monospace, Menlo, monospace;
+}
+.level-knob-name span { opacity: .6; }
+.miniskip {
+  width: 44px; height: 44px; border-radius: 50%;
+  border: 1px dashed var(--line); opacity: .4;
+}
+.deck { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 4px; }
+.deck-inner { margin-top: 10px; }
+/* Link-rate cards (base→head / head→base): two TINY tiles packed to the
+   far-left edge of the head panel, between the display and the control deck.
+   Each tile is 1/4 of the old half-width (repeat(8,1fr) = 1/8 of the panel,
+   the two tiles occupy the first two cells) so that when "Expand All" opens
+   the chip menus below them nothing competes for that horizontal room.
+   Compact enough to phone-width via the responsive rule below. */
+.link-rate-kpis {
+  display: grid; grid-template-columns: repeat(8, 1fr);
+  justify-content: start; margin: 10px 0 0; gap: 8px;
+}
+.link-rate-kpis .kpi { padding: 6px 8px; overflow: hidden; }
+.link-rate-kpis .kpi .value { font-size: 15px; margin: 2px 0 1px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.link-rate-kpis .kpi .label { font-size: 10px; }
+.link-rate-kpis .kpi .sub { font-size: 9.5px; min-height: 13px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* streaming panels below the link-rate cards: full width, one per row
+   (Live event log, then Annotated capture) */
+.head-stream { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.lockout { margin-top: 12px; }
+
+/* ---------- responsive ---------- */
+@media (max-width: 700px) {
+  .topbar { flex-wrap: wrap; row-gap: 8px; padding: 10px 14px; }
+  .topbar .meta { margin-left: 0; width: 100%; justify-content: space-between; flex-wrap: wrap; }
+  .page { padding: 16px 14px 48px; }
+  h1 { font-size: 18px; }
+  .kpi .value { font-size: 22px; }
+  table.data { font-size: 12px; }
+  table.data th, table.data td { padding: 7px 8px; }
+
+  /* radio head — stack the row's blocks and reflow for phones.
+     The row already wraps via flex-wrap; these make the stacked
+     blocks read as intentional full-width sections instead of
+     leftover flex leftovers. */
+  .head-top { gap: 14px; }
+  .head-top .hud { flex: 1 1 100%; max-width: none; min-width: 0; }
+  /* chips: 3 across (2 rows) — 6 cols at ~360px is a ~45px touch
+     target, too small; 3 cols gives ~95px */
+  .head-top .chipgrid { grid-template-columns: repeat(3, 1fr); gap: 7px; }
+  .head-top .chipcol { min-height: 72px; }
+  .head-top .chipcol .cbtn { font-size: 12.5px; padding: 8px 3px; }
+  /* at 320px the columns drop to ~79px and the nowrap labels
+     (DUAL WATCH, XBAND RPT + value) clip 2-3px — let them wrap
+     inside the already fixed-height slot (no page shift) */
+  .head-top .chipcol .cbtn { white-space: normal; overflow-wrap: break-word;
+    text-align: center; }
+  .head-top .chipcol .cbtn small { font-size: 10px; }
+  /* levels: full-width centered horizontal strip at the TOP (left-rail
+     order puts it first in source); 5 × 44px + gaps ≈ 260px fits 320px+ */
+  .head-top .levels-strip {
+    width: auto; flex-grow: 1; flex-direction: row; justify-content: center;
+    align-items: center; gap: 14px; padding: 8px 10px; align-self: flex-start;
+  }
+  /* knobs: keep both, centered as a horizontal pair
+     (150 + 16 + 104 = 270px, fits 320px+) */
+  .head-top .head-knob { width: 100%; justify-content: center; }
+  /* LCD rows: slightly shorter to keep the head compact on small
+     screens; big main row keeps its 46px display */
+  .lcd { padding: 10px 12px; }
+  .lcd-row { padding: 4px 0; min-height: 24px; }
+  /* Installed-app landscape (standalone): pad for the safe area — the
+     home indicator / notch on landscape phones, since the page now owns
+     the full screen (no browser chrome). */
+  @supports (padding: env(safe-area-inset-top)) {
+    .page {
+      padding: calc(20px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right))
+               calc(60px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
+    }
+  }
+}

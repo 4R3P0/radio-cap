@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  python-gates:
+    name: Python loopback gates
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.11"
+    - name: Install deps
+      run: pip install pyserial
+    - name: "Bridge loopback gate (21 checks)"
+      # The gate finishes with os._exit() which skips stdout flushing:
+      # run unbuffered and trust the exit code.
+      run: python3 -u test_bridge_loopback.py > gate.log 2>&1; rc=$?; tail -5 gate.log; exit $rc
+    - name: "APRS gate loopback (24 checks)"
+      run: python3 -u aprs_gate.py test
+    - name: Syntax check all python
+      run: |
+        python3 -m py_compile radio_bridge.py aprs_gate.py \
+          test_bridge_loopback.py collector/radio_collector.py collector/read_server.py
+
+  web-build:
+    name: Web SPA build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: "20"
+        cache: npm
+        cache-dependency-path: web/package-lock.json
+    - name: Install and build
+      run: |
+        npm ci
+        npm run build
+    - name: "Sanity: bundle exists"
+      run: test -s dist/index.html && ls dist/assets/ | head
+
+  yaml-sanity:
+    name: Manifest sanity
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Parse all deploy manifests
+      run: |
+        pip install pyyaml
+        python3 -c "
+        import yaml, glob
+        for f in glob.glob('deploy/**/*.yaml', recursive=True):
+            docs = list(yaml.safe_load_all(open(f)))
+            print(f, '->', len(docs), 'docs')
+        "

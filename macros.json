@@ -1,0 +1,167 @@
+{
+ "XBAND RPT ON": {
+  "description": "Main status screen > SELECT/Menu x1 > Others > Repeater Mode > SELECT > Yes = enables crossband repeater. 5 presses. Since 2026-11-28 the radio is set so a single first press wakes AND opens the menu (the old double-MENU 'wake then open' pair is GONE \u2014 it was the intermittent-failure source: with the screen already on, press 1 opened and press 2 closed the menu, derailing the rest). Frame sequence verified byte-for-byte against annotated capture bridge_20261128_234236 'Turn On XBAND RPT' (5 presses: 03/01, 06/09, 05/07, 05/05, 03/9b; base answers 02AC 03 76 confirm dialog then 02AC 00 00 execute + RPT blink). Precondition: main status screen (softkey row), dual watch on.",
+  "frames": [
+   {
+    "dt_ms": 0,
+    "hex": "10030100",
+    "note": "press scr=0x03 code=0x01 SELECT/Menu (wake + open menu, single press)"
+   },
+   {
+    "dt_ms": 160,
+    "hex": "10000000",
+    "note": "release"
+   },
+   {
+    "dt_ms": 856,
+    "hex": "10060900",
+    "note": "press scr=0x06 code=0x09 Others > Repeater Mode"
+   },
+   {
+    "dt_ms": 1020,
+    "hex": "10000000",
+    "note": "release"
+   },
+   {
+    "dt_ms": 1738,
+    "hex": "10050700",
+    "note": "press scr=0x05 code=0x07 SELECT (Rept submenu)"
+   },
+   {
+    "dt_ms": 1900,
+    "hex": "10000000",
+    "note": "release"
+   },
+   {
+    "dt_ms": 2474,
+    "hex": "10050500",
+    "note": "press scr=0x05 code=0x05 SELECT -> base 02AC 03 76 confirm dialog"
+   },
+   {
+    "dt_ms": 2640,
+    "hex": "10000000",
+    "note": "release"
+   },
+   {
+    "dt_ms": 3276,
+    "hex": "10039b00",
+    "note": "press scr=0x03 code=0x9b YES -> base 02AC 00 00 execute, RPT blink"
+   },
+   {
+    "dt_ms": 3440,
+    "hex": "10000000",
+    "note": "release"
+   }
+  ]
+ },
+ "XBAND RPT OFF": {
+  "description": "Exit crossband repeater (RPT currently ON). 3 user taps on the flashing RPT softkey/confirm: tap1 = wake/brighten screen (0x12), tap2 = RPT select -> base 02 AC 03 77 'Exit Repeater Mode?' dialog (0x12), tap3 = Yes (0x9b) -> base 02 AC 00 00, RPT clears, display returns to normal status line ('dF-1  V/M  CALL  MW  SCAN  MONI'). 4th frame (0x10) is a 7ms ghost after Yes, no base response. Verified 2026-10-24.",
+  "frames": [
+   {
+    "dt_ms": 0,
+    "hex": "10031200",
+    "note": "press scr=0x03 code=0x12"
+   },
+   {
+    "dt_ms": 167,
+    "hex": "10000000",
+    "note": "release"
+   },
+   {
+    "dt_ms": 852,
+    "hex": "10031200",
+    "note": "press scr=0x03 code=0x12"
+   },
+   {
+    "dt_ms": 1004,
+    "hex": "10000000",
+    "note": "release"
+   },
+   {
+    "dt_ms": 2466,
+    "hex": "10039b00",
+    "note": "press scr=0x03 code=0x9b"
+   },
+   {
+    "dt_ms": 2540,
+    "hex": "10031000",
+    "note": "press scr=0x03 code=0x10"
+   },
+   {
+    "dt_ms": 2613,
+    "hex": "10000000",
+    "note": "release"
+   }
+  ]
+ },
+ "VFO A": {
+  "description": "Switch the radio's active/display VFO to A (Main) in SINGLE watch (dual watch OFF). The physical A button on the head, captured verbatim. 2 frames + 1 documented ghost-bounce: press scr=0x02 code=0x05, ghost scr=0x01 code=0x05 89ms later (contact bounce, replayed verbatim \u2014 the base ignores it), release 100ms after press. Verified by annotated capture bridge_20261103_205551 'SWITCH TO VFO B' step 'A' @20:56:20: base 0067 00 ack + display retransmit 12ms after the press; radio was on B (429.900) and moved to A (145.550). Idempotent: pressing A while already on A is a no-op. The CI-V plane cannot do this: 3071 backend get_vfo is 'Feature not available' and set_vfo (V Sub / V VFOB / V B) does not move the displayed VFO across connections (probed 2026-11-04, live). Precondition: dual watch OFF (in dual watch there is no single active channel).",
+  "frames": [
+   {
+    "dt_ms": 0,
+    "hex": "10020500",
+    "note": "press scr=0x02 code=0x05 (physical A button)"
+   },
+   {
+    "dt_ms": 89,
+    "hex": "10010500",
+    "note": "ghost bounce scr=0x01 (capture-taken, base ignores)"
+   },
+   {
+    "dt_ms": 100,
+    "hex": "10000000",
+    "note": "release"
+   }
+  ]
+ },
+ "VFO B": {
+  "description": "Switch the radio's active/display VFO to B (Sub) in SINGLE watch (dual watch OFF). The physical B button on the head, captured verbatim. press scr=0x01 code=0x06, release 87ms after. Verified by annotated capture bridge_20261103_205551 'SWITCH TO VFO B' step 'B' @20:56:03: base 0067 00 ack + display retransmit 12ms after the press; radio was on A (145.550) and moved to B (429.900). Idempotent: pressing B while already on B is a no-op. The CI-V plane cannot do this: 3071 backend get_vfo is 'Feature not available' and set_vfo (V Sub / V VFOB / V B) does not move the displayed VFO across connections (probed 2026-11-04, live). Precondition: dual watch OFF (in dual watch there is no single active channel).",
+  "frames": [
+   {
+    "dt_ms": 0,
+    "hex": "10010600",
+    "note": "press scr=0x01 code=0x06 (physical B button)"
+   },
+   {
+    "dt_ms": 87,
+    "hex": "10000000",
+    "note": "release"
+   }
+  ]
+ },
+ "MAIN DIAL DOWN": {
+  "description": "Step the MAIN (A) channel's memory DOWN one, captured verbatim from the physical main dial. A single 2-byte encoder-event frame (type 0x13, direction 0xef) - NOT a press/release button (no 0x10, no release frame; the dial is a rotary encoder, the head just emits one event per click). Verified by annotated capture bridge_20261107_153513 'Main Dial' step 'Down' @15:35:30: head emitted FE 13 ef FD, base answered 13ms later with the 00/99 compact memory line 'MEM03 003' (the channel stepped to index 3). Drives the web head's Dial DOWN button (replaces the MICGAIN slot in the VFO1 levels strip). This is a head-wire injection (base<->head UART) like the A/B and XBAND RPT macros, so it works in single AND dual watch and even while CI-V is locked.",
+  "frames": [
+   {
+    "dt_ms": 0,
+    "hex": "13ef",
+    "note": "main dial encoder DOWN (type 0x13 dir 0xef) - single event, no release"
+   }
+  ]
+ },
+ "MAIN DIAL UP": {
+  "description": "Step the MAIN (A) channel's memory UP one, captured verbatim from the physical main dial. A single 2-byte encoder-event frame (type 0x13, direction 0xf0) - NOT a press/release button. Verified by annotated capture bridge_20261107_153513 'Main Dial' step 'Up' @15:35:41: head emitted FE 13 f0 FD, base answered 10ms later with the 00/99 compact memory line 'MEM04 004' (the channel stepped to index 4). Drives the web head's Dial UP button. Head-wire injection (base<->head UART) like A/B and XBAND RPT, so it works in single AND dual watch and even while CI-V is locked.",
+  "frames": [
+   {
+    "dt_ms": 0,
+    "hex": "13f0",
+    "note": "main dial encoder UP (type 0x13 dir 0xf0) - single event, no release"
+   }
+  ]
+ },
+ "V/M TOGGLE": {
+  "description": "Toggle the MAIN (A) channel between manual VFO and the last named memory channel (the physical V/M softkey). One full press/release (press scr=0x03 code=0x13, release ~19 ms later) - a TRUE toggle: the VFO->MEM press and the MEM->VFO press are byte-identical (one key flips the current mode; there is no separate V and M button). Distinct from the MAIN DIAL's 2-byte 0x13 encoder frames that share the '13' byte but are a different frame shape (encoder event, no 0x10, no release). After each toggle the base answers with a 00/90 83-byte channel-line state frame (name+index in MEMORY mode, index-only in VFO mode) - that is the frame the bridge decodes to repaint the web head's big line (memory name vs manual frequency) and the V/M chip's green side; the toggle sends no 00/68 and no 00/99. Verified by annotated capture bridge_20261107_190823 'V/M' @19:08:23: both toggles emitted FE 10 03 13 00 FD + FE 10 00 00 00 FD, base answered each with a 00/90 frame ('005' index-only = VFO, '<memory name>  005' = MEM). Head-wire injection like A/B and XBAND RPT, so it works in single AND dual watch and even while CI-V is locked. CI-V has no V/M op (3071 backend exposes no memory function), so this head-macro is the only control path.",
+  "frames": [
+   {
+    "dt_ms": 0,
+    "hex": "10031300",
+    "note": "press scr=0x03 code=0x13 (V/M softkey) - the key toggles the current mode"
+   },
+   {
+    "dt_ms": 19,
+    "hex": "10000000",
+    "note": "release"
+   }
+  ]
+ }
+}

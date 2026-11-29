@@ -1,0 +1,14 @@
+# Python runtime dependencies.
+#
+# Edge box (radio_bridge.py, aprs_gate.py, test_bridge_loopback.py):
+# stdlib + pyserial only. The loopback gates need nothing but a pty-capable
+# machine (Linux/macOS, or Windows with winpty).
+pyserial>=3.5
+
+# Center box (collector/): any Postgres 13+ (Supabase in the reference build).
+# psycopg3 (binary wheel on most platforms).
+psycopg[binary]>=3.1
+
+# rigctl plane (optional): hamlib's rigctl/rigctld, model 3071 (Icom ID-5100).
+# Not pip-installable in a useful form on all platforms — build from hamlib
+# (https://github.com/hamlib/hamlib) or use your distro's package.

@@ -1,0 +1,67 @@
+# APRS iGate gate for a TNC modem (Mobilinkd TNC3) + APRS-IS.
+# Forwards RF->internet ONLY while the iGate is enabled (default OFF).
+#
+# TNC transport is chosen by TNC_PORT:
+#   - USB CDC serial: deploy/99-z-tnc3.rules symlinks the TNC to /dev/tnc3
+#     (root:dialout 0660; the gate user must be in dialout). Pick this when
+#     the USB hub can power the TNC along with everything else on it.
+#   - Bluetooth SPP: TNC_PORT=/dev/rfcommN. Bind the SPP channel yourself
+#     (rfcomm bind N <TNC-MAC> <channel>) and keep a small retry unit on it;
+#     an SPP bind to the WRONG channel looks exactly like "BT flapping", so
+#     verify the channel against the TNC's SDP Serial Port record. The gate
+#     re-cycles the session after TNC_IDLE_RECONNECT_S of no data (idle SPP
+#     sessions age out on this device).
+#
+# TNC output is KISS/AX.25 BINARY (type byte 0x00, no FCS trailer) per live
+# capture; TNC_MODE=tnc2 handles TNC2 monitor TEXT instead. The reader
+# switches per-frame on the first FEND byte, no restart needed.
+#
+# iGate is a SWITCH: flip it with aprs-gate-ctl on|off (SIGUSR1, no restart)
+# or by setting IGATE_ON. Default is OFF (APRS-IS connection held, station RX
+# ring + JSON control plane live, nothing forwarded) — your "forward only
+# when I want it".
+#
+# Environment (override via systemctl edit or EnvironmentFile):
+#   IGATE_CALL   your licensed callsign (default N0CALL -- SET THIS before
+#                real use; the APRS-IS passcode is derived from it via the
+#                standard algorithm)
+#   IGATE_SSID   SSID 0-15 (default 0)
+#   IGATE_ON     on|off (default off)
+#   APRSH        comma-list of APRS-IS hosts (default noam,rotate)
+#   TNC_PORT     TNC serial device (default /dev/tnc3)
+#   TNC_MODE     kiss (default, verified) | tnc2 (text monitor mode)
+#   GATE_PORT    RX JSON control port (default 8310, loopback bind)
+#   TNC_IDLE_RECONNECT_S  re-cycle TNC session after N s of no data (60)
+
+[Unit]
+Description=APRS iGate gate (TNC serial -> APRS-IS, default off)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=$INSTALL_USER
+Group=$INSTALL_USER
+# Stable install location (kept OUT of the repo working tree, which other
+# tools or agents may be editing): bin/install_apr_gate.sh copies code here.
+WorkingDirectory=/usr/local/lib/aprs-gate
+Environment=IGATE_CALL=N0CALL
+Environment=IGATE_SSID=0
+# SET ME: your licensed callsign + SSID (see aprs_gate.py docs). The gate
+# derives its station identity, passcode, and remote-control seed from these.
+Environment=IGATE_ON=off
+Environment=APRSH=noam.aprs2.net,rotate.aprs2.net
+Environment=TNC_PORT=/dev/tnc3
+Environment=TNC_MODE=kiss
+Environment=TNC_IDLE_RECONNECT_S=60
+ExecStart=/usr/bin/python3 /usr/local/lib/aprs-gate/aprs_gate.py run
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=aprs-gate
+
+[Install]
+WantedBy=multi-user.target

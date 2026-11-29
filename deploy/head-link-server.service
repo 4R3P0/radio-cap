@@ -1,0 +1,35 @@
+# ID-5100 wireless head link server: streams the head CP210x over LAN to the
+# radio bridge on the edge box (tcp://<this host>:8901).
+# The head adapter is the SOLE resource owned by this unit; the bridge connects
+# with its NetPort (RADIO_BRIDGE_HEAD_REMOTE=tcp://<host>:8901 in the bridge's
+# env file, same HEAD_LINK_TOKEN).
+
+[Unit]
+Description=ID-5100 wireless head link server (streams the head CP210x over LAN to the edge-box bridge)
+After=network.target
+Wants=network.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=$INSTALL_USER
+Group=$INSTALL_USER
+WorkingDirectory=$INSTALL_DIR
+EnvironmentFile=-$INSTALL_DIR/head-link.env
+# The CP210x enumerates at 9600 and this box's Python termios constants are
+# broken (CBAUD=0x100f, not 0xf) — tcsetattr silently no-ops the baud, so the
+# server's own open would leave the port at 9600 (garbage frames, blank
+# display, LEDs still blinking). stty works, so set the baud here BEFORE the
+# server opens the port. sudo -n: the install user has NOPASSWD; fail loudly
+# if that ever changes instead of hanging.
+ExecStartPre=/usr/bin/sudo -n /bin/sh -c 'stty -F "${HEAD_LINK_SERIAL:-/dev/ttyUSB0}" 38400'
+ExecStart=/usr/bin/python3 -u $INSTALL_DIR/head_link_server.py run
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=head-link-server
+
+[Install]
+WantedBy=multi-user.target

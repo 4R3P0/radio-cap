@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# aprs-gate-ctl — runtime control for the APRS iGate daemon (aprs-gate.service).
+#
+#   aprs-gate-ctl status   current iGate state + recent journal lines
+#   aprs-gate-ctl on       force iGate ON  (toggle if off)
+#   aprs-gate-ctl off      force iGate OFF (toggle if on)
+#
+# State is not exposed over IPC, so 'on'/'off' read the last "iGate switched ->"
+# (or startup "iGate <state>") line from the journal to decide whether a
+# SIGUSR1 toggle is needed, then verify after sending.
+set -euo pipefail
+SERVICE=aprs-gate
+JOURNAL_RE="iGate (switched -> )?(ON|OFF)"
+
+if ! pgrep -f "aprs_gate.py run" >/dev/null 2>&1; then
+    echo "aprs-gate daemon not running (start: systemctl start $SERVICE)" >&2
+    exit 1
+fi
+PID=$(pgrep -f "aprs_gate.py run" | head -1)
+
+cur_state() {
+    # last state line from journal; falls back to process env if journal empty
+    local line
+    line=$(journalctl -u "$SERVICE" --no-pager -n 200 2>/dev/null \
+        | grep -oE "iGate (switched -> )?(ON|OFF)" | tail -1 || true)
+    case "$line" in
+        *ON)  echo ON ;;
+        *OFF) echo OFF ;;
+        *)    echo "unknown" ;;
+    esac
+}
+
+CMD=${1:-status}
+case "$CMD" in
+    status)
+        echo "aprs-gate: iGate=$(cur_state)"
+        echo "--- last 10 journal lines ---"
+        journalctl -u "$SERVICE" --no-pager -n 10 2>/dev/null || true
+        ;;
+    on|off)
+        WANT=${CMD^^}
+        S=$(cur_state)
+        echo "aprs-gate: current=$S want=$WANT (pid $PID)"
+        if [ "$S" != "unknown" ] && [ "$S" = "$WANT" ]; then
+            echo "already $WANT, no change"
+            exit 0
+        fi
+        if [ "$S" = "unknown" ]; then
+            echo "state unknown from journal; assuming OFF at startup (default)"
+        fi
+        kill -USR1 "$PID"
+        sleep 1
+        NOW=$(cur_state)
+        echo "aprs-gate: now=$NOW"
+        [ "$NOW" = "$WANT" ] || { echo "expected $WANT, got $NOW (state may have raced; check journal)" >&2; exit 2; }
+        ;;
+    *)
+        echo "usage: aprs-gate-ctl [status|on|off]" >&2; exit 64 ;;
+esac
