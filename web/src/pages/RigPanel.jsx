@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getRigState, getRigLog, rigExec, jpost, getRigPoll, setRigPoll, getRigRefresh,
   getCapture, getCaptureSession, captureStart, captureStop, captureStep,
-  getCaptureList, captureDelete } from '../lib/api.js';
+  getCaptureList, captureDelete, toggleHeadPower } from '../lib/api.js';
 import { fmtFreqHz, fmtOffsetHz, mhzToHz, fmtRate, fmtCount, fmtTs } from '../lib/format.js';
 import { Pill, Panel, Kpi, Empty } from '../components/ui.jsx';
 
@@ -88,6 +88,7 @@ export default function RadioHead({ state, up, busy, setBusy, notify, flash,
   const [ops, setOps] = useState([]);          // rigctl op log (newest first)
   const [autoPoll, setAutoPollState] = useState(true); // CI-V auto-read loop gate (server-side)
   const [pollBusy, setPollBusy] = useState(false);     // toggling the gate
+  const [headPwrBusy, setHeadPwrBusy] = useState(false); // Head Power press in flight
   const [refreshing, setRefreshing] = useState(false); // Manual Refresh in flight
   const [knobStatus, setKnobStatus] = useState(null); // VFO wheel write/hint → action row
   const onKnobStatus = useCallback((s) => setKnobStatus(s), []);
@@ -184,6 +185,27 @@ export default function RadioHead({ state, up, busy, setBusy, notify, flash,
     } catch (e) { notify(false, `ci-v auto-read: ${e.message}`); }
     finally { setPollBusy(false); }
   }, [autoPoll, pollBusy, notify]);
+
+  /* ---- Head Power: press the wireless head's RJ12 pin 1 via the edge GPIO.
+   * The head distinguishes press DURATION — a short press (~2 s) powers it
+   * OFF, a long press (~4 s) powers it ON (verified on the ID-5100). So we
+   * pick the hold from the head's current live state: live -> off-press,
+   * dead -> on-press. The bridge endpoint is JWT-gated and stamps the actor;
+   * it holds the line for the full duration before responding (~2-4 s), so
+   * the button stays busy until the press completes. */
+  const headPower = state && state.power;
+  const toggleHeadPwr = useCallback(async () => {
+    if (headPwrBusy) return;
+    setHeadPwrBusy(true);
+    const turningOn = !live;   // head currently dead -> long press to wake it
+    const hold = turningOn ? 4.0 : 2.0;
+    try {
+      const r = await toggleHeadPower(hold);
+      if (r && r.ok) notify(true, `head power: ${turningOn ? 'on' : 'off'} press sent — check the head`);
+      else notify(false, `head power: ${(r && r.error) || 'toggle failed'}`);
+    } catch (e) { notify(false, `head power: ${e.message}`); }
+    finally { setHeadPwrBusy(false); }
+  }, [headPwrBusy, live, notify]);
 
   /* ---- Manual Refresh: one forced fresh CI-V read ------------------------ */
   const doRefresh = useCallback(async () => {
@@ -489,6 +511,21 @@ export default function RadioHead({ state, up, busy, setBusy, notify, flash,
                 : 'Power OFF — auto-read is disabled (manual/frozen). Click to enable auto-read.'}
               onClick={toggleAutoPoll}>
               ⏻ <span>{autoPoll ? 'ON' : 'OFF'}</span>
+            </button>
+            {/* Head Power: the wireless head's display power, driven by the
+                edge GPIO (RJ12 pin 1 pull-down). Same size as the auto-read
+                button; long-press semantics handled in toggleHeadPwr. */}
+            <button className={`power-btn ${live ? 'on' : 'off'}${headPwrBusy ? ' busy' : ''}`}
+              disabled={headPwrBusy || !(headPower && headPower.enabled)}
+              title={!(headPower && headPower.enabled)
+                ? 'Head power not configured on the edge (RADIO_BRIDGE_POWER_PIN unset)'
+                : headPwrBusy
+                  ? `Head power: pressing pin ${headPower.pin}…`
+                  : live
+                    ? 'Head Power ON — click to send a short press (~2 s) and power the head OFF.'
+                    : 'Head Power OFF — click to send a long press (~4 s) and power the head ON.'}
+              onClick={toggleHeadPwr}>
+              💡 <span>Head Power</span>
             </button>
           </div>
           {showHead ? (

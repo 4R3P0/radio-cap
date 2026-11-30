@@ -1,0 +1,15 @@
+# Native UART (built-in PL011) node ownership for head_link_server / radio_bridge.
+#
+# On these Pis /dev/ttyAMA* defaults to root:tty 0600, but the services run as
+# an unprivileged user. The CP210x ttyUSB* nodes were dialout:0660 by default,
+# which is why the USB setup never needed this. After migrating a port to the
+# native UART the service gets EACCES on open until this rule exists. Put the
+# install user in dialout; it then opens /dev/ttyAMA* directly (group-openable
+# 0660) — no sudo proxy.
+#
+# Install (each Pi that uses its native UART):
+#   sudo install -o root -g root -m 644 deploy/99-serial-ttyama.rules \
+#     /etc/udev/rules.d/99-serial-ttyama.rules
+#   sudo udevadm control --reload-rules && sudo udevadm trigger --action=change
+# Verify:  stat -c "%U:%G %a" /dev/ttyAMA0   (want root:dialout 660)
+KERNEL=="ttyAMA[0-9]*", SUBSYSTEM=="tty", GROUP="dialout", MODE="0660"

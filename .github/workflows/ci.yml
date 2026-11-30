@@ -21,10 +21,20 @@ jobs:
       run: python3 -u test_bridge_loopback.py > gate.log 2>&1; rc=$?; tail -5 gate.log; exit $rc
     - name: "APRS gate loopback (24 checks)"
       run: python3 -u aprs_gate.py test
+    - name: "Head power state machine (10 tests)"
+      run: python3 -u test_head_power.py
+    - name: "Head power HTTP endpoints (14 checks)"
+      run: python3 -u test_head_power_http.py
+    - name: "Native UART parallel path"
+      run: python3 -u test_native_uart.py
+    - name: "Head-link server smoke test"
+      run: python3 -u test_head_link.py
     - name: Syntax check all python
       run: |
-        python3 -m py_compile radio_bridge.py aprs_gate.py \
-          test_bridge_loopback.py collector/radio_collector.py collector/read_server.py
+        python3 -m py_compile radio_bridge.py aprs_gate.py head_link_server.py \
+          test_bridge_loopback.py test_head_power.py test_head_power_http.py \
+          test_native_uart.py test_head_link.py \
+          collector/radio_collector.py collector/read_server.py watchdog/radio_link_watchdog.py
 
   web-build:
     name: Web SPA build

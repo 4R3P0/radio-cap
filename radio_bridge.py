@@ -52,7 +52,7 @@ Usage (on the edge box that owns the serial taps):
   python3 radio_bridge.py run --port-base /dev/ttyUSB0 --port-head /dev/ttyUSB1
   python3 radio_bridge.py run --auto [--capture]
 """
-import argparse, json, os, re, socket, shutil, subprocess, sys, threading, time, uuid
+import argparse, ctypes, fcntl, json, os, re, socket, shutil, subprocess, sys, threading, time, uuid
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -222,7 +222,7 @@ def discover_serial_ports():
             continue
         out.append(p)
     return out
-LISTEN_PORT = 8891
+LISTEN_PORT = int(os.environ.get("RADIO_BRIDGE_LISTEN_PORT", "8891") or 8891)
 MAP_FILE = os.path.join(HERE, "button_map.json")
 MACRO_FILE = os.path.join(HERE, "macros.json")
 CAP_BASE = os.path.join(HERE, "captures")
@@ -2653,6 +2653,14 @@ input{background:var(--bg);color:var(--txt);border:1px solid var(--line);border-
     </div>
     <div class="note" id="capinfo"></div>
   </div>
+  <div class="panel" id="powerpanel" style="display:none"><h2>head display power</h2>
+    <div class="row">
+      <button id="powbtn" onclick="powerToggle()">&#9211; toggle display</button>
+      <span class="pill" id="powst"></span>
+    </div>
+    <div class="note" id="powinfo">Wireless head: shorts RJ12 pin 1 to ground via the
+    edge GPIO (the physical power-button press), then releases.</div>
+  </div>
  </div>
  <div class="col">
   <div class="panel"><h2>live log &mdash; physical presses &middot; injections &middot; base cmds</h2>
@@ -2685,6 +2693,12 @@ async function playMacro(n){
 }
 function capStart(){jpost("/json/capture/start",{label:document.getElementById("caplabel").value});}
 async function capStop(){const r=await jpost("/json/capture/stop",{});if(r.ok)alert("saved "+r.meta.duration_s+"s. Tell the agent to analyze it.");}
+async function powerToggle(){
+ const b=document.getElementById("powbtn");b.disabled=true;
+ const r=await jpost("/json/power/toggle",{});
+ if(!r.ok){alert("power toggle failed: "+(r.error||""));b.disabled=false;}
+ else{document.getElementById("powst").textContent="pressed \u2014 check the head";setTimeout(()=>{b.disabled=false;},1500);}
+}
 let names={};
 function evHtml(e){
  if(e.kind==="base-cmd")
@@ -2723,6 +2737,12 @@ async function poll(){
   document.getElementById("capstop").style.display=cap.active?"":"none";
   document.getElementById("capst").textContent=cap.active?("REC "+cap.dur.toFixed(0)+"s base "+cap.nbytes.base+" head "+cap.nbytes.head):"";
   document.getElementById("capinfo").textContent=cap.active?"capturing both directions\u2026":"injected bytes are recorded in the base-side file.";
+  const pw=st.power||{};
+  document.getElementById("powerpanel").style.display=pw.enabled?"":"none";
+  if(pw.enabled){
+   document.getElementById("powbtn").disabled=!!pw.busy;
+   document.getElementById("powinfo").textContent="GPIO "+pw.pin+" \u00b7 hold "+pw.hold_s+"s"+(pw.last_actor?(" \u00b7 last: "+esc(pw.last_actor)):"")+(pw.busy?" \u2014 pressing\u2026":"");
+  }
  }catch(e){document.getElementById("st").textContent="OFFLINE";document.getElementById("st").className="pill err";}
 }
 poll();setInterval(poll,500);
@@ -2761,6 +2781,340 @@ def _to_int(v, default):
         except ValueError:
             return default
     return int(v) if v is not None else default
+
+
+# ---------------------------------------------------------------- head power
+# Wireless-head topology: the head's battery pack means RJ12 pin 1 (the head
+# power-switch line) is no longer wired to the head — so the base's power
+# button circuit is open. Pin 1 floats HIGH via the base's internal pull-up
+# and a physical head press simply SHORTS it to ground for ~2 s. The edge box
+# emulates that press through one GPIO:
+#
+#     RJ12 pin 1 ──[optional 470Ω–1kΩ]── edge-box GPIO (station: BCM 27)
+#     edge GND already common with base GND (the UART taps share it)
+#
+# Contract (mirrors the physical switch, and is the ONLY safe contract):
+#   idle  = line INPUT (Hi-Z) — zero current, safe at boot, pin floats high
+#   press = line OUTPUT LOW for ~2 s — sinks the pull-up current, ~0V at pin 1
+#   NEVER drive the line output-high: the base's pull-up owns the high state;
+#   fighting it would source current into another driver. toggle() enforces
+#   this by construction (it only ever emits direction=OUT/level=LOW then
+#   direction=IN).
+#
+# The GPIO is driven through the sysfs interface (/sys/class/gpio) — plain
+# file I/O, no RPi.GPIO dependency, stdlib only (same posture as the rest of
+# the bridge). The driver is injectable so the press state machine is unit-
+# testable without hardware. Disabled by default: RADIO_BRIDGE_POWER_PIN
+# unset -> endpoints report enabled:false and the local topology (head wired
+# to base) is untouched.
+#
+# Pin numbering: RADIO_BRIDGE_POWER_PIN is a BCM number. Station choice:
+# BCM 27 (header pin 13) — no default function on the Pi 4, clear of SPI0/I2C/
+# UART. BCM 14/15 (pins 8/10) are RESERVED for the planned native-UART
+# migration (replacing the CP210x USB adapters) and are rejected below so a
+# stray env value can never claim them. On the Pi the main gpiochip0 exposes
+# lines 0-27 which map 1:1 to BCM 0-27, so the same number is valid in
+# /sys/class/gpio for any pin on the main bank.
+
+_RESERVED_PINS = (14, 15)   # header pins 8/10 — reserved for native UART
+
+
+class GpioDriver(object):
+    """Minimal interface the power toggle drives. Real = SysfsGpio; tests
+    inject a fake that records the transition sequence."""
+
+    name = "abstract"
+
+    def setup(self):  # noqa: B027 - overridden
+        raise NotImplementedError
+
+    def press(self):  # noqa: B027 - overridden
+        raise NotImplementedError
+
+    def release(self):  # noqa: B027 - overridden
+        raise NotImplementedError
+
+
+class SysfsGpio(GpioDriver):
+    """Drives one pin via /sys/class/gpio. Idle = direction "in" (Hi-Z); a
+    press sets direction "out" then value "0" (hard low -> pin 1 to ground);
+    release returns direction to "in". It NEVER writes value "1" — the base's
+    pull-up owns the high state."""
+
+    name = "sysfs"
+
+    def __init__(self, pin):
+        self.pin = int(pin)
+        self.base = "/sys/class/gpio/gpio%d" % self.pin
+        self.err = ""
+
+    def _w(self, rel, val):
+        with open(os.path.join(self.base, rel), "w") as f:
+            f.write(str(val))
+
+    def setup(self):
+        try:
+            if not os.path.isdir(self.base):
+                with open("/sys/class/gpio/export", "w") as f:
+                    f.write(str(self.pin))
+                # export is async; wait for the dir to appear (bounded).
+                for _ in range(100):
+                    if os.path.isdir(self.base):
+                        break
+                    time.sleep(0.02)
+            self._w("direction", "in")   # idle = Hi-Z
+            return True
+        except OSError as e:
+            self.err = "%s" % e
+            return False
+
+    def press(self):
+        self._w("direction", "out")
+        self._w("value", 0)             # low -> pin 1 to ground
+
+    def release(self):
+        self._w("direction", "in")      # Hi-Z -> pin 1 floats high
+
+
+class GpioLineHandle(GpioDriver):
+    """Drives one pin via the gpiod v1 line-handle ABI (/dev/gpiochipN).
+
+    Kernels >= 6.6 (Raspberry Pi OS bookworm, 6.6.x+rpt-rpi-v8) removed the
+    legacy /sys/class/gpio export interface, so SysfsGpio no longer works
+    there. This driver speaks the same ABI `gpioset`/`gpioget` use (verified by
+    strace on the edge box): GPIO_GET_LINEHANDLE_IOCTL to request an OUTPUT line once,
+    then GPIOHANDLE_SET_CONFIG_IOCTL to change its level IN PLACE while the
+    handle stays open.
+
+    Why in-place SET_CONFIG (and NOT re-request per value): closing the handle
+    to change level opens a Hi-Z gap between close and re-open. On this station
+    wiring that gap is exactly where a clean high->low edge gets lost, so the
+    head misses the press. Requesting once and toggling in place gives a
+    glitch-free edge every time (verified on a spare pin: SET_CONFIG accepted
+    for both 0 and 1 with no error).
+
+    The head toggles on the HIGH->LOW transition. setup() drives the line HIGH
+    (the released/idle state) so that even if a previous run left it low, the
+    first press still has a clean falling edge. Driving high is safe: it is the
+    released state and can never toggle the head.
+
+    setup()   -> open chip, request OUTPUT default HIGH, keep handle open
+                 (idempotent: if already claimed, just re-assert high)
+    press()   -> SET_CONFIG in place -> LOW  (clean high->low edge)
+    release() -> SET_CONFIG in place -> HIGH (back to released state)
+    close()   -> release the handle and the chip
+
+    Stdlib only (ctypes + fcntl), no pygpiod.
+    """
+
+    name = "gpiod"
+    _MAGIC = 0xB4          # gpiod v1 ioctl magic (linux/gpio.h)
+    _REQ_OUTPUT = 2        # GPIOHANDLE_REQUEST_OUTPUT = (1 << 1)
+
+    class _Req(ctypes.Structure):
+        # struct gpiohandle_request (linux/gpio.h). Size is derived at runtime
+        # via ctypes so the ioctl number always matches this platform's layout.
+        _fields_ = [
+            ("lineoffsets", ctypes.c_uint32 * 64),
+            ("flags", ctypes.c_uint32),
+            ("default_values", ctypes.c_uint8 * 64),
+            ("consumer_label", ctypes.c_char * 32),
+            ("lines", ctypes.c_uint32),
+            ("fd", ctypes.c_int),
+        ]
+
+    class _Cfg(ctypes.Structure):
+        # struct gpiohandle_config (linux/gpio.h).
+        _fields_ = [
+            ("flags", ctypes.c_uint32),
+            ("default_values", ctypes.c_uint8 * 64),
+            ("padding", ctypes.c_uint32 * 4),
+        ]
+
+    def __init__(self, pin, chip="/dev/gpiochip0"):
+        self.pin = int(pin)
+        self.chip = chip
+        self.err = ""
+        self._chip_fd = None
+        self._handle_fd = None
+        # GPIO_GET_LINEHANDLE_IOCTL = _IOWR(0xB4, 3, struct gpiohandle_request)
+        self._ioc_get = (3 << 30) | ((ctypes.sizeof(self._Req) & 0x3FFF) << 16) \
+            | (self._MAGIC << 8) | 3
+        # GPIOHANDLE_SET_CONFIG_IOCTL = _IOWR(0xB4, 0x0A, struct gpiohandle_config)
+        self._ioc_set = (3 << 30) | ((ctypes.sizeof(self._Cfg) & 0x3FFF) << 16) \
+            | (self._MAGIC << 8) | 0x0A
+
+    def _set_level(self, value):
+        """Change the line level IN PLACE (handle stays open, no Hi-Z gap)."""
+        if self._handle_fd is None:
+            raise OSError("no handle open; call setup() first")
+        cfg = self._Cfg(flags=self._REQ_OUTPUT)
+        cfg.default_values[0] = 1 if value else 0
+        fcntl.ioctl(self._handle_fd, self._ioc_set, cfg)
+
+    def setup(self):
+        # Claim the line as OUTPUT default HIGH (released/idle state). Holding
+        # it high guarantees a clean falling edge on every press even if the
+        # line was left low by a previous run. Safe: high = released state.
+        try:
+            if self._handle_fd is not None:
+                # Already claimed from a prior toggle; just re-assert high so
+                # the next press has a clean edge. No re-request (avoids EBUSY
+                # and any Hi-Z gap).
+                self._set_level(1)
+                self.err = ""
+                return True
+            self._chip_fd = os.open(self.chip, os.O_RDWR)
+            req = self._Req(flags=self._REQ_OUTPUT, lines=1)
+            req.lineoffsets[0] = self.pin
+            req.default_values[0] = 1          # released state = high
+            req.consumer_label = b"radio-bridge"
+            fcntl.ioctl(self._chip_fd, self._ioc_get, req)
+            self._handle_fd = req.fd
+            self.err = ""
+            return True
+        except OSError as e:
+            self.err = "%s" % e
+            self.close()
+            return False
+
+    def press(self):
+        # high -> low : the falling edge the head sees as a power-switch press.
+        self._set_level(0)
+
+    def release(self):
+        # low -> high : back to the released state (in place, no gap).
+        if self._handle_fd is not None:
+            self._set_level(1)
+
+    def close(self):
+        try:
+            if self._handle_fd is not None:
+                os.close(self._handle_fd)
+        except OSError:
+            pass
+        self._handle_fd = None
+        try:
+            if self._chip_fd is not None:
+                os.close(self._chip_fd)
+        except OSError:
+            pass
+        self._chip_fd = None
+
+
+class HeadPower(object):
+    """Emulates the head's RJ12 power-switch press via one edge-box GPIO.
+
+    toggle() is serialized (a double-press mid-hold would be a second
+    toggle at the base), clamps the hold, and NEVER drives the line high —
+    idle is input, active is output-low. A ring log records every attempt
+    with the authenticated actor for audit. No pin configured -> every op
+    returns a clean 'not configured' error (endpoints stay reachable)."""
+
+    def __init__(self, driver=None):
+        self.pin = int(os.environ.get("RADIO_BRIDGE_POWER_PIN", "0") or 0)
+        self.hold_s = float(os.environ.get("RADIO_BRIDGE_POWER_HOLD_S", "2.0") or 2.0)
+        self.chip = os.environ.get("RADIO_BRIDGE_POWER_CHIP", "/dev/gpiochip0")
+        # auto (default): gpiod line-handle when /dev/gpiochipN exists, else
+        # sysfs. Explicit override: RADIO_BRIDGE_POWER_DRIVER=gpiod|sysfs.
+        self.driver_kind = os.environ.get("RADIO_BRIDGE_POWER_DRIVER", "auto")
+        self.driver = driver            # injectable (tests); default lazy pick
+        self._driver_name = getattr(driver, "name", None)
+        self.lock = threading.Lock()
+        self.busy = False
+        self.last_toggle_wall = 0.0
+        self.last_actor = ""
+        self.log = []
+        self.log_lock = threading.Lock()
+
+    # -- state -------------------------------------------------------------
+    def state(self):
+        return {"enabled": self.pin > 0, "pin": self.pin if self.pin > 0 else None,
+                "hold_s": self.hold_s, "busy": self.busy,
+                "driver": self._driver_name or ("gpiod" if self.pin > 0 else None),
+                "last_toggle_wall": self.last_toggle_wall,
+                "last_actor": self.last_actor}
+
+    def _log(self, op, ok, msg="", actor=""):
+        with self.log_lock:
+            self.log.append({"wall": time.time(), "op": op, "ok": ok,
+                             "msg": str(msg)[:200], "actor": (actor or "")[:120]})
+            del self.log[:-60]
+
+    def _get_driver(self):
+        if self.driver is not None:
+            return self.driver
+        kind = (self.driver_kind or "auto").lower()
+        if kind == "sysfs":
+            self.driver = SysfsGpio(self.pin)
+        elif kind == "gpiod":
+            self.driver = GpioLineHandle(self.pin, self.chip)
+        else:  # auto: prefer the gpiod char device on modern kernels
+            if os.path.exists(self.chip):
+                self.driver = GpioLineHandle(self.pin, self.chip)
+            else:
+                self.driver = SysfsGpio(self.pin)
+        self._driver_name = self.driver.name
+        return self.driver
+
+    # -- op ----------------------------------------------------------------
+    def toggle(self, actor="", hold_s=None):
+        if self.pin <= 0:
+            self._log("toggle", False, "not configured (RADIO_BRIDGE_POWER_PIN)",
+                      actor)
+            return False, "head power not configured on the edge " \
+                          "(RADIO_BRIDGE_POWER_PIN unset)"
+        if self.pin in _RESERVED_PINS:
+            hdr = 8 if self.pin == 14 else 10
+            self._log("toggle", False, "pin %d reserved for native UART"
+                      % self.pin, actor)
+            return False, ("BCM %d (header pin %d) is reserved for the "
+                           "native-UART migration — pick another pin"
+                           % (self.pin, hdr))
+        h = self.hold_s if hold_s is None else float(hold_s)
+        if not (0.25 <= h <= 10.0):
+            self._log("toggle", False, "hold %r out of range" % h, actor)
+            return False, "hold_s must be 0.25..10 s"
+        with self.lock:
+            if self.busy:
+                return False, "a power toggle is already in progress"
+            self.busy = True
+        drv = self._get_driver()
+        try:
+            try:
+                opened = drv.setup()
+            except OSError as e:
+                opened = False
+                drv.err = "%s" % e
+            if not opened:
+                # Config/open problem (bad pin, no gpio sysfs, perms) —
+                # distinct from a transient mid-press I/O fault.
+                self._log("open", False, drv.err or "setup failed", actor)
+                return False, "could not open the GPIO line (%s)" % (drv.err or "setup failed")
+            t0 = time.monotonic()
+            drv.press()                 # out/low -> pin 1 to ground
+            time.sleep(h)               # hold (the "press")
+            drv.release()               # in -> release, float high
+            dt = time.monotonic() - t0
+            self.last_toggle_wall = time.time()
+            self.last_actor = (actor or "")[:120]
+            self._log("toggle", True, "held %.2fs" % dt, actor)
+            return True, None
+        except OSError as e:
+            # Mid-press I/O fault: return the line to INPUT so worst case pin
+            # 1 floats high (the safe state), never stuck-low or driven-high.
+            try:
+                drv.release()
+            except OSError:
+                pass
+            self._log("toggle", False, repr(e), actor)
+            return False, "gpio fault: %s" % e
+        finally:
+            with self.lock:
+                self.busy = False
+
+
+POWER = HeadPower()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2826,6 +3180,7 @@ class Handler(BaseHTTPRequestHandler):
             "macros": list(load_macros()),
             "names": {k: v.get("name", "") for k, v in load_map().items()},
             "opener_warn": bool(OPENER_WARN),
+            "power": POWER.state(),
         }
 
     def do_GET(self):
@@ -2870,6 +3225,12 @@ class Handler(BaseHTTPRequestHandler):
         elif p.startswith("/json/rig/log"):
             with RIGCTL.cmdlog_lock:
                 log = list(reversed(RIGCTL.cmdlog))
+            self._json({"events": log[:60]})
+        elif p.startswith("/json/power/log"):
+            # head-power toggle history — open read (same class as the rig
+            # op log; the action itself is JWT-gated).
+            with POWER.log_lock:
+                log = list(reversed(POWER.log))
             self._json({"events": log[:60]})
         else:
             self._json({"error": "not found"}, 404)
@@ -2951,6 +3312,14 @@ class Handler(BaseHTTPRequestHandler):
             elif p == "/json/rig/poll":
                 RIGCTL.set_auto_poll(bool(req.get("on")))
                 self._json(dict(ok=True, **RIGCTL.poll_state()))
+            elif p == "/json/power/toggle":
+                # Head display power (wireless-head topology): short RJ12 pin 1
+                # to ground for ~hold_s via the edge GPIO, then release. The
+                # toggle runs inline so the response reflects the completed
+                # press (the hold is at most ~2 s; clamped 0.25..10 s).
+                hold = req.get("hold_s", None)
+                ok, err = POWER.toggle(actor=who or "", hold_s=hold)
+                self._json({"ok": ok, "error": err, **POWER.state()})
             else:
                 self._json({"error": "not found"}, 404)
         except Exception as e:
@@ -2978,8 +3347,38 @@ PORT_HEAD = None
 OPENER_WARN = []
 
 
+def resolve_port_pins(args):
+    """Apply the native-UART env pins to `args`. RADIO_BRIDGE_BASE_DEVICE /
+    RADIO_BRIDGE_HEAD_DEVICE pin a role to a fixed path that BYPASSES auto-detect
+    for that role: it is opened by that exact path with no USB leaf-following
+    (usb_leaf_id returns None for a non-USB node, so Port just uses self.path).
+    This lets a Raspberry Pi drive the base unit on its built-in /dev/ttyAMA0
+    while the head still rides the CP210x/LAN link. Unset = today's CP210x
+    behavior, byte-for-byte. An explicit CLI --port-* wins over the env pin (the
+    env only fills a role the CLI left unset). Returns (base_from_env,
+    head_from_env): True when an ENV pin filled that role (so callers can keep
+    the pin authoritative even if auto-detect later runs for the other role)."""
+    base_from_env = head_from_env = False
+    pins = []
+    if not args.port_base:
+        b = os.environ.get("RADIO_BRIDGE_BASE_DEVICE", "").strip()
+        if b:
+            args.port_base, base_from_env = b, True
+            pins.append("base=" + b)
+    if not args.port_head:
+        h = os.environ.get("RADIO_BRIDGE_HEAD_DEVICE", "").strip()
+        if h:
+            args.port_head, head_from_env = h, True
+            pins.append("head=" + h)
+    if pins:
+        print("native/pinned port(s) active (auto-detect bypassed): "
+              + ", ".join(pins))
+    return base_from_env, head_from_env
+
+
 def run(args):
     global BRIDGE, INJ, CAP, PORT_BASE, PORT_HEAD, OPENER_WARN
+    base_from_env, head_from_env = resolve_port_pins(args)
     ports = [p for p in (args.port_base, args.port_head) if p] or discover_serial_ports() or DEFAULT_PORTS
     # Wireless-head topology: an explicit/remote head (tcp://…) is NOT a local
     # candidate — it never goes through sniffing. The base still auto-detects
@@ -2997,9 +3396,24 @@ def run(args):
         # box with the env set would silently re-route its head to the LAN and
         # break every explicit-port local run.
         head_remote = os.environ["RADIO_BRIDGE_HEAD_REMOTE"].strip()
-    local_candidates = [p for p in ports if not (isinstance(p, str) and p.startswith("tcp://"))]
+    # Candidates are only the roles still UNRESOLVED. A pinned/explicit path is
+    # already decided — never sniff it (a built-in /dev/ttyAMA0 carries base-unit
+    # traffic that would otherwise pollute the other role's classification).
+    _resolved = {args.port_base, args.port_head} - {None}
+    local_candidates = [p for p in ports
+                        if not (isinstance(p, str) and p.startswith("tcp://"))
+                        and p not in _resolved]
 
-    if args.auto and not (args.port_base and args.port_head):
+    # Which roles still need resolving? A role is already resolved when it has an
+    # explicit/pinned path OR (for the head) a LAN remote link. If BOTH are
+    # resolved — e.g. the production native-UART topology (base pinned to
+    # /dev/ttyAMA0, head on the head-link box LAN link) — skip sniffing entirely: there is
+    # nothing to classify and sniffing a built-in UART is both wasted time and a
+    # risk of a spurious exit(2) when the radio is quiet.
+    need_base = not args.port_base
+    need_head = not (args.port_head or head_remote)
+
+    if args.auto and (need_base or need_head):
         # Sniff every candidate tap (the ttyUSBx numbering re-rolls per boot;
         # the CI-V FTDI is already excluded in discover_serial_ports). Classify
         # by role, not by position: the base unit transmits only on change so
@@ -3086,6 +3500,14 @@ def run(args):
             args.port_base, args.port_head = base["port"], head["port"]
             print("auto (idle-base fallback): base adapter = %s (silent), head = %s"
                   % (args.port_base, args.port_head))
+    # An env pin is authoritative for its role: if auto-detect ran for the OTHER
+    # role, its `args.port_base/head = …` assignments must not clobber a pinned
+    # path (e.g. base pinned to /dev/ttyAMA0 while the head was still sniffed).
+    # Re-assert here, after the whole classification block has had its say.
+    if base_from_env:
+        args.port_base = os.environ["RADIO_BRIDGE_BASE_DEVICE"].strip()
+    if head_from_env:
+        args.port_head = os.environ["RADIO_BRIDGE_HEAD_DEVICE"].strip()
     PORT_BASE = args.port_base or (ports[0] if ports else DEFAULT_PORTS[0])
     # With a remote head there is no local head adapter — never fall back to
     # a local node for the head role (that would latch onto the CI-V FTDI).

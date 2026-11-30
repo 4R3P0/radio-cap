@@ -21,7 +21,8 @@ tools to get the absolute most out of it.
 | `button_map.json`, `button_map_remote.json`, `macros.json` | Human-verified code→button maps and tap sequences (e.g. `XBAND RPT ON/OFF`) — the ground truth the UI plays. |
 | `FINDINGS.md` | The protocol reference: frame format, display-buffer semantics, every quirk verified against the hardware. **Read this first.** |
 | `aprs_gate.py` + `collector/` | APRS side: an iGate daemon for a TNC modem (APRS-IS login, RF→internet forwarding behind an off-by-default switch, station-addressed RX history) and the collector/read-surface daemons that persist bridge + gate data to Postgres. |
-| `deploy/`, `bin/` | systemd units, udev rule for a stable TNC symlink, and idempotent install scripts. |
+| `deploy/`, `bin/` | systemd units, udev rules (stable TNC symlink + native-UART permissions), and idempotent install scripts. |
+| `watchdog/` | Optional edge-box link watchdog: detects the CP210x EPROTO wedge (dead base serial side) and auto-repairs through a capped ladder (bridge restart → USB soft re-plug); optional Matrix alerting. |
 | `db/` | Postgres migrations for the `radio` schema (epoch-safe idempotent ingest, retention purging). |
 
 ## Architecture (reference deployment)
@@ -30,8 +31,8 @@ Two boxes, one trust boundary each:
 
 - **Edge box** (a Raspberry Pi or any Linux box with the USB adapters): owns the
   base serial port and the CI-V link. Runs `radio_bridge.py` (JSON API on
-  `:8891`), `rigctld` (CI-V, localhost-only), and `aprs_gate.py` (APRS-IS + TNC
-  + RX JSON on `:8310`). The **head adapter does not have to be on this box** —
+  `:8891`), `rigctld` (CI-V, localhost-only), `aprs_gate.py` (APRS-IS + TNC
+  + RX JSON on `:8310`), and optionally the `watchdog/` link watchdog. The **head adapter does not have to be on this box** —
   it can sit on a second box that streams it over LAN with
   `head_link_server.py` (`tcp://<that box>:8901`,
   `deploy/head-link-server.service`), so the head can live away from the base.
@@ -84,14 +85,29 @@ quick-press buttons, macro player, both-direction capture, live press log.
 ### Use the API
 
 ```
-GET  /json/state                decoded screen, freqs, RPT, VFO state
+GET  /json/state                decoded screen, freqs, RPT, VFO state (+ power status)
 GET  /json/presslog?since=N     press/injection events
 GET  /json/capture              both-direction byte capture
 POST /json/press    {code,screen,hold_ms}   emulate one head button press
 POST /json/inject   {hex}                   raw frame payload
 POST /json/macro    {name}                  play a verified tap sequence
 POST /json/capture/start | /json/capture/stop
+GET  /json/rig/state            CI-V rig state via rigctld (freq, mode, live)
+POST /json/rig/exec {cmd}       run one rigctl command (auth-gated)
+POST /json/rig/poll {on:bool}   park/resume the CI-V auto-poll gate
+GET  /json/rig/refresh          force a fresh rigctld read
+POST /json/power/toggle         emulate the head power-button press (GPIO, DEPLOY.md §6)
+GET  /json/power/log            power-toggle audit trail (authenticated actor)
 ```
+
+Two optional hardware additions have full runbooks in **DEPLOY.md** — the
+README deliberately stops at what they do:
+- **Wireless-head display power** (DEPLOY.md §6): one edge-box GPIO emulates
+  the head's physical power-button press, so the web UI toggles the head
+  display on/off. Off by default; `RADIO_BRIDGE_POWER_PIN` enables it.
+- **Native UART** (DEPLOY.md §7): pin the base to the Pi's built-in
+  `/dev/ttyAMA0` instead of a CP210x adapter. Opt-in via
+  `RADIO_BRIDGE_BASE_DEVICE`; unset keeps the CP210x path byte-for-byte.
 
 ### Web SPA (the UI is the bridge's — this is for rebuilds)
 
@@ -222,10 +238,15 @@ instead of trusting port names.
 ```sh
 python3 test_bridge_loopback.py   # bridge gate: 21/21 required, no hardware
 python3 aprs_gate.py test         # gate loopback: 24 checks, no hardware
+python3 test_head_power.py        # power-toggle state machine + GPIO contract (10 tests)
+python3 test_head_power_http.py   # /json/power/* endpoints over the real HTTP handler (14 checks)
+python3 test_native_uart.py       # /dev/ttyAMA0 parallel path, pty stand-ins (no hardware)
+python3 test_head_link.py         # head_link_server + NetPort smoke test (no hardware)
 ```
 
-Both run pure stdlib + pyserial on pty pairs — no radio, no TNC, no network.
-CI (`.github/workflows/ci.yml`) runs both on every push, plus the web build.
+All run pure stdlib + pyserial on pty pairs — no radio, no TNC, no network.
+CI (`.github/workflows/ci.yml`) runs the gates on every push, plus the web
+build and a manifest sanity pass.
 
 ## Layout
 
@@ -233,16 +254,16 @@ CI (`.github/workflows/ci.yml`) runs both on every push, plus the web build.
 radio_bridge.py          active base/head bridge + head emulation
 head_link_server.py      optional 2nd box: streams the head CP210x over TCP (:8901)
 aprs_gate.py             APRS iGate daemon (TNC + APRS-IS + station RX ring)
-test_bridge_loopback.py  hardware-free bridge gate (21 checks)
+test_*.py                hardware-free gates (bridge, power, native UART, head link)
 button_map*.json         verified code → button maps
 macros.json              verified tap sequences
 FINDINGS.md              protocol reference + hardware evidence
 web/                     React SPA (PWA) + /bridge-api proxy config
 collector/               persistence daemons (Postgres) + read surface
 db/                      `radio` schema migrations
-deploy/                  systemd units + udev rule
+deploy/                  systemd units + udev rules
 bin/                     installers + build script + gate control CLI
-docs/                    design specs (APRS remote control, A/B VFO switch)
+watchdog/                edge-box link watchdog (EPROTO-wedge auto-repair)
 ```
 
 ## License

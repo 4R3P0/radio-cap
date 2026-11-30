@@ -5,6 +5,15 @@
 # unpowered, --auto exits low-confidence and the unit backs off (RestartSec) and
 # keeps retrying (StartLimitIntervalSec=0), i.e. it waits for the hardware.
 # The default StopSignal is SIGTERM (graceful); TimeoutStopSec bounds the release.
+#
+# Wireless-head display power (optional, off by default): to let the web head
+# / APRS plane toggle the head display, add these two lines to the per-host
+# git-ignored ~/.radio-bridge.env (the bridge loads it at start) and restart:
+#     RADIO_BRIDGE_POWER_PIN=27        # BCM 27 = header pin 13 (station choice)
+#     RADIO_BRIDGE_POWER_HOLD_S=2.0    # seconds to hold pin 1 to ground (a "press")
+# BCM 14/15 (pins 8/10) are reserved for the native-UART migration and are
+# rejected by the code. Leave the vars unset and the /json/power/* endpoints
+# report enabled:false.
 
 [Unit]
 Description=Icom ID-5100 base/head serial bridge (remote head emulation)

@@ -119,6 +119,17 @@ export const getRigLog = () => jget('/json/rig/log');
  *       dcs_code | ctcss_sql | dcs_sql | func | level | powerstat | ptt | vfo */
 export const rigExec = (op, args) => jpost('/json/rig/exec', { op, args });
 
+/* ------------------------------------------------------------------ */
+/* HEAD POWER — wireless-head display power via the edge GPIO          */
+/* ------------------------------------------------------------------ */
+
+/** POST /json/power/toggle {hold_s} — press the head's RJ12 pin 1 to ground
+ *  for hold_s seconds (JWT-gated; actor stamped from the session). The head
+ *  distinguishes press duration: a SHORT press (~2 s) powers it OFF, a LONG
+ *  press (~4 s) powers it ON. Returns {ok, error, ...power state}. */
+export const toggleHeadPower = (hold_s) =>
+  jpost('/json/power/toggle', hold_s != null ? { hold_s } : {});
+
 /** Recent shipped events (newest first).
  *  error.kind:
  *   'not-configured'  - build env missing (panel shows a setup hint)

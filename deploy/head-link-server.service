@@ -22,7 +22,14 @@ EnvironmentFile=-$INSTALL_DIR/head-link.env
 # display, LEDs still blinking). stty works, so set the baud here BEFORE the
 # server opens the port. sudo -n: the install user has NOPASSWD; fail loudly
 # if that ever changes instead of hanging.
-ExecStartPre=/usr/bin/sudo -n /bin/sh -c 'stty -F "${HEAD_LINK_SERIAL:-/dev/ttyUSB0}" 38400'
+# The env file is sourced INSIDE the shell, not via EnvironmentFile: systemd
+# does NOT expand ${VAR:-default} in Exec* lines — the previous version passed
+# the literal string to sh, which (sudo does not forward systemd's env) fell
+# back to the hardcoded /dev/ttyUSB0 default. It masked itself while the CP210x
+# happened to sit on ttyUSB0 and broke the moment HEAD_LINK_SERIAL pointed at
+# the native UART (/dev/ttyAMA0): stty hit a missing device and the unit
+# aborted. Sourcing the file makes both variables resolve to their real values.
+ExecStartPre=/usr/bin/sudo -n /bin/sh -c '. $INSTALL_DIR/head-link.env 2>/dev/null; stty -F "${HEAD_LINK_SERIAL:-/dev/ttyUSB0}" 38400'
 ExecStart=/usr/bin/python3 -u $INSTALL_DIR/head_link_server.py run
 Restart=on-failure
 RestartSec=3

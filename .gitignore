@@ -23,6 +23,8 @@ head_chunks.json
 
 # Backups / stray duplicates
 *.bak_*
+*.orig
+*.rej
 bm.json
 macros.json.ok
 tail_frames.txt
