@@ -32,6 +32,21 @@ def check(name, cond):
     if not cond:
         fails.append(name)
 
+def np_read_until(np_, timeout=3.0):
+    """Read from a NetPort until some bytes arrive or the deadline passes.
+
+    Sections 4 and 7 both pump the head->bridge direction and used to carry
+    this identical poll loop; it lives here once."""
+    deadline = time.time() + timeout
+    got = b""
+    while time.time() < deadline and not got:
+        n = np_.read_avail()
+        if n:
+            got = np_.read(n)
+        else:
+            time.sleep(0.02)
+    return got
+
 # --- 1. bad token rejected -------------------------------------------------
 s = socket.create_connection(("127.0.0.1", 18901), timeout=3)
 s.sendall(b"HEADLINK v1 wrong\n")
@@ -58,15 +73,8 @@ s2.close()
 
 # --- 4. serial -> client (fake head TX to bridge) --------------------------
 os.write(master, b"\xfe\x00\x00\xfd")          # a poll frame "from the head"
-deadline = time.time() + 3
-got = b""
-while time.time() < deadline and not got:
-    n = np_.read_avail()
-    if n:
-        got = np_.read(n)
-    else:
-        time.sleep(0.02)
-check("serial->client pump (poll frame intact)", got == b"\xfe\x00\x00\xfd")
+check("serial->client pump (poll frame intact)",
+      np_read_until(np_) == b"\xfe\x00\x00\xfd")
 
 # --- 5. client -> serial (bridge write to head RX) -------------------------
 ok = np_.write(b"\xfe\x10\x03\x01\x00\xfd")    # a press "from the bridge"
@@ -91,15 +99,7 @@ time.sleep(0.8)
 h2 = np_.ensure()
 check("reconnect after close", h2 is not None and not h2.dead)
 os.write(master, b"\xfe\x04\x40\xfd")
-deadline = time.time() + 3
-got = b""
-while time.time() < deadline and not got:
-    n = np_.read_avail()
-    if n:
-        got = np_.read(n)
-    else:
-        time.sleep(0.02)
-check("pump alive after reconnect", got == b"\xfe\x04\x40\xfd")
+check("pump alive after reconnect", np_read_until(np_) == b"\xfe\x04\x40\xfd")
 
 # --- 8. server crash -> NetPort detects dead link ----------------------------
 srv.terminate()

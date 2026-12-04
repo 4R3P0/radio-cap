@@ -166,6 +166,9 @@ export default function RadioPage() {
 
         <KpiRow state={state} up={up} rpt={rpt} />
 
+        {/* Scheduler panel now lives inside the radio head (RigPanel),
+            directly above the Live event log. */}
+
         <Panel title="Inject as head" className="section-gap">
           <div className="note" style={{ marginTop: 0, marginBottom: 10 }}>
             Quick-press by code (screen context is part of the key id).

@@ -4,7 +4,7 @@ main()-equivalent decision handling (fix/break/trip), stubbing only the
 hardware-facing bits (read_rates, bridge_alive, classify, attempt_fix, alert).
 Ladder contract: per incident L1 once -> L2 once -> breaker trips; fix_seq
 resets on every fresh incident and on recovery."""
-import importlib.util, json, os, sys, time, tempfile
+import importlib.util, os, sys, time, tempfile
 
 WD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "radio_link_watchdog.py")
 _spec = importlib.util.spec_from_file_location("wdg", WD)
@@ -18,6 +18,8 @@ wdg.ALERT_LOG = os.path.join(tmp, "alerts.jsonl")
 wdg.LOCK_FILE = os.path.join(tmp, "lock")
 wdg._REAL_ALERT = wdg.alert                # capture real alert before stub
 wdg._REAL_MATRIX_NOTIFY = wdg.matrix_notify
+wdg._REAL_ATTEMPT_FIX = wdg.attempt_fix    # captured before the fake below
+wdg._REAL_SCAN_PATTERN = wdg.scan_base_pattern  # same (stubbed for T0-T9)
 wdg.alert = lambda st, name, **d: None
 
 class FakeBridge:
@@ -136,7 +138,7 @@ st=fresh()
 fb.base=300.0; fb.head=40.0
 def dip(i,now):
     fb.base = 5.0 if i==3 else 300.0
-drive(st,10)
+drive(st,10,mut=dip)
 check("T5 brief dip no wedge", st["mode"]=="ok")
 
 # T6 full incident timing: exactly 2 fixes then trip (no 3rd)
@@ -244,6 +246,85 @@ check("T9j malformed cfg -> None", wdg._load_notify_cfg() is None)
 wdg.MATRIX_NOTIFY_FILE = os.path.join(tmp, "nope2.json")
 check("T9k real matrix_notify no-cfg -> False, no raise",
       wdg._REAL_MATRIX_NOTIFY({"alert": "x"}) is False)
+
+# --- T10 TOPOLOGY-AWARE L2 (native UART base role). Regression for the
+# edge-box restart-loop incident: base moved to /dev/ttyAMA0 (pinned via
+# RADIO_BRIDGE_BASE_DEVICE), port_roles.json still held a stale USB leaf,
+# and L2's "authorized node missing" early return left radio-bridge STOPPED
+# every cycle -> bridge-down -> L1 restart -> wedge -> ... forever.
+_real_sub_run = wdg.subprocess.run
+def _env_file(content):
+    p = os.path.join(tmp, "env_t10")
+    open(p, "w").write(content)
+    return p
+_orig_expanduser = wdg.os.path.expanduser
+def _set_env(content):
+    wdg.os.path.expanduser = lambda p: _env_file(content) if "radio-bridge.env" in p else p
+def _clear_env():
+    wdg.os.path.expanduser = _orig_expanduser
+    wdg.subprocess.run = _real_sub_run
+    wdg.time.sleep = _real_sleep
+
+# T10a native UART: base_device() reports the pinned device, base_leaf() is
+#      None, and do_usb_reset() is a no-op that does NOT touch the bridge.
+_real_sleep = wdg.time.sleep
+wdg.time.sleep = lambda s: None     # L2 paths sleep 3-10s; keep tests fast
+_set_env("RADIO_BRIDGE_BASE_DEVICE=/dev/ttyAMA0\n")
+check("T10a base_device uart", wdg.base_device() == "uart:/dev/ttyAMA0")
+check("T10a base_leaf None", wdg.base_leaf() is None)
+calls = []
+wdg.subprocess.run = lambda *a, **k: calls.append(a) or type("R", (), {"returncode": 0})()
+ok, detail = wdg.do_usb_reset()
+check("T10a L2 no-op on UART", ok is False and "not applicable" in detail and calls == [])
+
+# T10b stale USB leaf: L2 must still restore the bridge before returning.
+_set_env("")                       # no pin -> USB topology
+p = os.path.join(tmp, "roles_stale.json")
+_j.dump({"base": "usb9/9-9.9", "head": None}, open(p, "w"))
+wdg.ROLE_FILE = p
+calls = []
+wdg.subprocess.run = lambda *a, **k: calls.append(a) or type("R", (), {"returncode": 0})()
+ok, detail = wdg.do_usb_reset()
+def _ctl_action(argv):
+    return argv[argv.index("systemctl") + 1] if "systemctl" in argv else None
+acts = [_ctl_action(c[0]) for c in calls]
+check("T10b stale leaf: bridge restored before return",
+      ok is False and "stale base leaf" in detail and acts == ["stop", "start"])
+
+# T10c attempt_fix on UART topology: ladder is [L1] only — after a failed L1
+#      the next call returns None (breaker) WITHOUT running any L2. Uses the
+#      REAL attempt_fix (captured above; wdg.attempt_fix is the fake for T0-T9).
+_set_env("RADIO_BRIDGE_BASE_DEVICE=/dev/ttyAMA0\n")
+wdg.attempt_fix = wdg._REAL_ATTEMPT_FIX
+fixes_t10 = []
+wdg.do_bridge_restart = lambda: fixes_t10.append(1) or (False, "no traffic")
+wdg.do_usb_reset = lambda: fixes_t10.append(2) or (False, "should not run")
+stt = dict(wdg.DEFAULT, mode="wedge", fix_seq=0, wedge_since=900.0)
+r1 = wdg.attempt_fix(stt, 1000.0)
+check("T10c L1 ran once", r1 == 1 and fixes_t10 == [1])
+r2 = wdg.attempt_fix(stt, 1060.0)
+check("T10c ladder exhausted on UART (no L2)",
+      r2 is None and stt["fix_seq"] == 2 and fixes_t10 == [1])
+
+# T10d USB topology still runs the full L1->L2 ladder (no regression).
+_set_env("")
+p = os.path.join(tmp, "roles_usb.json")
+_j.dump({"base": "usb1/1-1", "head": None}, open(p, "w"))
+wdg.ROLE_FILE = p
+fixes_t10.clear()
+stt = dict(wdg.DEFAULT, mode="wedge", fix_seq=0, wedge_since=900.0)
+r1 = wdg.attempt_fix(stt, 2000.0)
+r2 = wdg.attempt_fix(stt, 2060.0)
+check("T10d USB ladder L1 then L2", r1 == 1 and r2 == 2 and fixes_t10 == [1, 2])
+
+# T10e marginal scan is a no-op on UART topology (no dmesg, no sysfs). Uses
+#      the REAL scan_base_pattern (wdg.scan_base_pattern is the stub for T0-T9).
+_set_env("RADIO_BRIDGE_BASE_DEVICE=/dev/ttyAMA0\n")
+n_e, n_r, det = wdg._REAL_SCAN_PATTERN(600.0)
+check("T10e marginal scan N/A on UART",
+      (n_e, n_r) == (0, 0) and "not applicable" in det)
+
+_clear_env()
 
 print("\nTOTAL: %d passed, %d failed" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

@@ -226,3 +226,54 @@ export async function getAprsRx(limit = 100) {
     return { data: [], error: { kind: 'empty' } };
   return { data, error: null };
 }
+
+/* ------------------------------------------------------------------ *\
+ * SCHEDULER — scheduled radio states
+ *
+ * Profiles are complete dual-VFO snapshots; schedules fire them on a
+ * one-shot or cron time (edge-box local). The bridge thread does the
+ * timed firing; this UI only manages profiles/schedules and can force
+ * an apply. GETs are open reads; POSTs carry the session JWT via jpost.
+ * ------------------------------------------------------------------ */
+
+/** List saved profiles (complete dual-VFO snapshots). */
+export const getProfiles = () => jget('/json/scheduler/profiles');
+
+/** Create or update a profile (body = the full profile object, keyed by name). */
+export const saveProfile = (profile) => jpost('/json/scheduler/profiles', profile);
+
+/** Delete a profile by name (its schedules are disabled, not deleted). */
+export const deleteProfile = (name) =>
+  jpost('/json/scheduler/profiles/delete', { name });
+
+/** Snapshot the full live state into a new/edited profile — the primary
+ *  authoring path. Performs the one-shot Sub flip-read to fill VFO B's
+ *  tone/DCS + per-band levels, reads radio-level fields, and takes XBAND RPT
+ *  from the current decoded RPT state. Returns the written profile. */
+export const captureProfile = (name) =>
+  jpost('/json/scheduler/profiles/capture', { name });
+
+/** List schedules (each carries a computed next_fire). */
+export const getSchedules = () => jget('/json/scheduler/schedules');
+
+/** Create or update a schedule (body = schedule object). */
+export const saveSchedule = (schedule) => jpost('/json/scheduler/schedules', schedule);
+
+/** Delete a schedule by id. */
+export const deleteSchedule = (id) =>
+  jpost('/json/scheduler/schedules/delete', { id });
+
+/** Enable/disable a schedule. */
+export const toggleSchedule = (id, enabled) =>
+  jpost('/json/scheduler/schedules/toggle', { id, enabled });
+
+/** Apply a profile immediately — test / "I'm here but want to force it".
+ *  Body: { profile } or { schedule_id }. */
+export const applyNow = (body) => jpost('/json/scheduler/apply-now', body);
+
+/** List schedules with a pending auto-revert (revert_due + what restores). */
+export const getReverts = () => jget('/json/scheduler/revert');
+
+/** Clear a schedule's pending revert. */
+export const cancelRevert = (id) =>
+  jpost('/json/scheduler/revert/cancel', { id });

@@ -550,6 +550,11 @@ td.mono, .mono { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospac
   border-color: rgba(52, 211, 153, .6); color: #34d399;
   background: rgba(52, 211, 153, .08);
 }
+/* COM Status toggle: reuses the expandbtn pill look (sits under it in the
+   VFO column). `.on` = armed/blinking (green), `.disabled` = env-gate off
+   (RADIO_BRIDGE_HEAD_STATUS unset) — greyed + inert. */
+.head-top .expandbtn.comstatus small { font-family: ui-monospace, Menlo, monospace; }
+.head-top .expandbtn.comstatus.disabled { opacity: .45; cursor: default; }
 /* Numeric frequency keypad: right edge of the head top, right of the VFO2
    (sub) levels strip. Fixed height matches the main-VFO levels column on the
    left (4 knobs ≈ 275px) so the head-top rails line up. The 3x4 grid of
@@ -757,3 +762,30 @@ td.mono, .mono { font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospac
     }
   }
 }
+
+/* ---------- Scheduler panel (scheduled radio states) ---------- */
+.sched-sub { margin-top: 14px; }
+.sched-sub:first-of-type { margin-top: 0; }
+.sched-sub-h {
+  font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
+  color: var(--muted); margin-bottom: 8px;
+}
+.sched-vfo {
+  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  background: rgba(34, 48, 65, .25); margin-top: 8px;
+}
+.sched-vfo-h { font-size: 11px; font-weight: 700; color: var(--muted); margin-bottom: 8px; }
+.fieldrow { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: flex-end; margin-top: 6px; }
+.field.inline.grow, .fieldrow .field.inline.grow { flex: 1 1 220px; }
+.sched-check {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 13px;
+  color: var(--text); cursor: pointer; user-select: none;
+}
+.sched-check input { accent-color: var(--accent); }
+.sched-editor { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 10px; }
+.sched-editor-actions { display: flex; gap: 8px; margin-top: 14px; }
+/* compact row-action buttons inside the data table */
+.btn.sm { padding: 4px 9px; font-size: 12px; border-radius: 7px; }
+.row-actions { text-align: right; white-space: nowrap; }
+.row-actions .btn { margin-left: 6px; }
+table.data tr.row-off td { opacity: .5; }

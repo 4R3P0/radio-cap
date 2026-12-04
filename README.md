@@ -6,6 +6,10 @@ in-line USB-UART adapters, **emulates the head** (injects verified button presse
 and tap macros over the air of your own bench), **bridges the live link to a web
 UI**, and gives you APRS tooling for the same station.
 
+![img-01](media/img-01.jpg)
+![img-07](media/img-07.jpg)
+![img-03](media/img-03.jpg)
+
 Everything here is derived from real captures of a real radio, with a hardware-free
 test suite that gates every change. If you have the same radio, this is the set of
 tools to get the absolute most out of it.
@@ -92,12 +96,28 @@ POST /json/press    {code,screen,hold_ms}   emulate one head button press
 POST /json/inject   {hex}                   raw frame payload
 POST /json/macro    {name}                  play a verified tap sequence
 POST /json/capture/start | /json/capture/stop
+GET  /json/capture/session    active capture session metadata
+GET  /json/capture/list       stored capture sessions
+POST /json/capture/step {text}   append a step to the capture (auth-gated)
+POST /json/capture/delete {name} delete a stored capture (auth-gated)
 GET  /json/rig/state            CI-V rig state via rigctld (freq, mode, live)
 POST /json/rig/exec {cmd}       run one rigctl command (auth-gated)
 POST /json/rig/poll {on:bool}   park/resume the CI-V auto-poll gate
 GET  /json/rig/refresh          force a fresh rigctld read
+GET  /json/rig/log             recent rigctl command log
 POST /json/power/toggle         emulate the head power-button press (GPIO, DEPLOY.md §6)
 GET  /json/power/log            power-toggle audit trail (authenticated actor)
+POST /json/head_status/toggle   enable/disable the COM softkey blink at runtime (auth-gated)
+# Scheduler (radio_scheduler engine; auth-gated writes, open reads)
+GET  /json/scheduler/profiles           stored VFO profiles
+POST /json/scheduler/profiles/capture   capture the live rig state as a profile
+POST /json/scheduler/profiles/delete {name}  delete a profile (orphaned schedules disabled)
+GET  /json/scheduler/schedules          stored schedules
+POST /json/scheduler/schedules/delete {id}   delete a schedule
+POST /json/scheduler/schedules/toggle {id,enabled}  enable/disable a schedule
+POST /json/scheduler/apply-now {id}     fire one schedule entry immediately
+POST /json/scheduler/revert             revert the last apply-now (auth-gated)
+POST /json/scheduler/revert/cancel      cancel a pending revert (auth-gated)
 ```
 
 Two optional hardware additions have full runbooks in **DEPLOY.md** — the
@@ -270,3 +290,11 @@ watchdog/                edge-box link watchdog (EPROTO-wedge auto-repair)
 
 MIT — see [LICENSE](LICENSE). Built from a real ID-5100 and a lot of bench time;
 take it, use it, break it, and send fixes back.
+
+## Photos
+
+![img-04](media/img-04.jpg)
+![img-02](media/img-02.jpg)
+![img-05](media/img-05.jpg)
+![img-06](media/img-06.jpg)
+![img-08](media/img-08.jpg)

@@ -18,19 +18,11 @@ Checks:
 
 Run:  python3 test_head_power_http.py
 """
-import base64
-import hashlib
-import hmac
 import json
 import os
-import pty
 import sys
-import tempfile
 import threading
 import time
-import termios
-import urllib.error
-import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -42,25 +34,9 @@ os.environ["RADIO_BRIDGE_AUTH"] = "off"
 os.environ["RADIO_BRIDGE_JWT_SECRET"] = ""
 
 import radio_bridge as rb  # noqa: E402
+from test_helpers import mint, http_get, http_post, boot_bridge  # noqa: E402
 
 WEB_PORT = 8917
-
-
-def raw_pty_pair():
-    m, s = pty.openpty()
-    iflag, oflag, cflag, lflag, ispeed, ospeed, cc = termios.tcgetattr(s)
-    iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK | termios.ISTRIP
-               | termios.INLCR | termios.IGNCR | termios.ICRNL | termios.IXON)
-    oflag &= ~termios.OPOST
-    cflag = (cflag & ~(termios.CSIZE | termios.CSTOPB | termios.PARENB)) | termios.CS8
-    lflag &= ~(termios.ICANON | termios.ECHO | termios.ECHOE | termios.ECHOK
-               | termios.ECHONL | termios.IEXTEN)
-    cc[termios.VMIN] = 0
-    cc[termios.VTIME] = 0
-    termios.tcsetattr(s, termios.TCSANOW, [iflag, oflag, cflag, lflag, ispeed, ospeed, cc])
-    with os.fdopen(s) as f:
-        path = os.ttyname(s)
-    return m, path
 
 
 class FakeGpio(rb.GpioDriver):
@@ -89,73 +65,26 @@ class FakeGpio(rb.GpioDriver):
             return list(self.ops)
 
 
-def mint(secret, role, email, ttl=300):
-    b64u = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
-    hdr = {"alg": "HS256", "typ": "JWT"}
-    now = int(time.time())
-    payload = {"role": role, "email": email, "iat": now, "exp": now + ttl}
-    h = b64u(json.dumps(hdr).encode())
-    p = b64u(json.dumps(payload).encode())
-    sig = b64u(hmac.new(secret.encode(), (h + "." + p).encode(), hashlib.sha256).digest())
-    return h + "." + p + "." + sig
-
-
 def main():
-    ma, pathA = raw_pty_pair()   # head side
-    mb, pathB = raw_pty_pair()   # base side
-    os.close(ma); os.close(mb)   # bridge owns the slaves; masters unused
-
-    class A:
-        pass
-    args = A()
-    args.port_base, args.port_head = pathB, pathA
-    args.auto = False
-    args.capture = False
-
-    rb.LISTEN_PORT = WEB_PORT
-    rb.CAP_BASE = tempfile.mkdtemp(prefix="power_http_cap_")
-    for f in ("macros.json", "button_map.json"):
-        if not os.path.exists(os.path.join(HERE, f)):
-            src = os.path.join(os.environ.get("RADIOCAP", "/opt/radio-cap"), f)
-            if os.path.exists(src):
-                import shutil
-                shutil.copy(src, os.path.join(HERE, f))
-
-    # Inject the fake driver into the live POWER instance.
+    # Inject the fake driver into the live POWER instance (kept in scope so the
+    # checks below can read its recorded GPIO transitions).
     fake = FakeGpio()
-    rb.POWER.driver = fake
-    rb.POWER._driver_name = "fake"
 
-    errors = []
-    def bridge_main():
-        try:
-            rb.run(args)
-        except Exception as e:
-            errors.append(repr(e))
-    threading.Thread(target=bridge_main, daemon=True).start()
-    time.sleep(2.0)
-    if errors:
-        print("bridge failed to start:", errors[0])
+    def pre_boot():
+        rb.POWER.driver = fake
+        rb.POWER._driver_name = "fake"
+
+    base = boot_bridge(rb, WEB_PORT, "power_http_cap_", pre_boot=pre_boot)
+    if base is None:
         return 2
 
-    base = "http://127.0.0.1:%d" % WEB_PORT
-
     def jget(u):
-        with urllib.request.urlopen(base + u, timeout=5) as r:
-            return json.load(r)
+        # body-only (this file's convention); status discarded
+        _, body = http_get(base, u)
+        return body
 
     def jpost(u, o, token=None):
-        req = urllib.request.Request(base + u, data=json.dumps(o).encode())
-        if token:
-            req.add_header("Authorization", "Bearer " + token)
-        try:
-            with urllib.request.urlopen(req, timeout=10) as r:
-                return r.status, json.load(r)
-        except urllib.error.HTTPError as e:
-            try:
-                return e.code, json.load(e)
-            except Exception:
-                return e.code, None
+        return http_post(base, u, o, token=token)
 
     results = []
     def check(name, ok, detail=""):

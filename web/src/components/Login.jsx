@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { supabase } from '../lib/supabase.js';
 
 /**
- * Email + password login screen (spec M3).
+ * Email + password login screen.
  * The radio control surface is auth-gated end to end: the SPA gate, the
  * Supabase RLS on the radio schema, AND the bridge's control endpoints
  * (Supabase JWT on /json/press|inject|macro) — nothing renders or acts

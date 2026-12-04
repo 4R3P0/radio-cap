@@ -20,31 +20,15 @@ Checks (each prints PASS/FAIL):
   6. press log marks injections [bridge] distinct from physical presses
   7. physical press from fake head shows up in press log as [physical]
 """
-import json, os, pty, shutil, signal, sys, tempfile, threading, time, termios
+import json, os, shutil, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import radio_bridge as rb
+from test_helpers import raw_pty_pair
 
 WEB_PORT = 8899
-
-
-def raw_pty_pair():
-    m, s = pty.openpty()
-    iflag, oflag, cflag, lflag, ispeed, ospeed, cc = termios.tcgetattr(s)
-    iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK | termios.ISTRIP
-               | termios.INLCR | termios.IGNCR | termios.ICRNL | termios.IXON)
-    oflag &= ~termios.OPOST
-    cflag = (cflag & ~(termios.CSIZE | termios.CSTOPB | termios.PARENB)) | termios.CS8
-    lflag &= ~(termios.ICANON | termios.ECHO | termios.ECHOE | termios.ECHOK
-               | termios.ECHONL | termios.IEXTEN)
-    cc[termios.VMIN] = 0
-    cc[termios.VTIME] = 0
-    termios.tcsetattr(s, termios.TCSANOW, [iflag, oflag, cflag, lflag, ispeed, ospeed, cc])
-    with os.fdopen(s) as f:
-        path = os.ttyname(s)
-    return m, path
 
 
 def parse_all(buf):

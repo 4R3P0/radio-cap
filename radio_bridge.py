@@ -62,6 +62,8 @@ except ImportError:
     sys.exit("pyserial required: pip3 install pyserial")
 
 import base64, hashlib, hmac as _hmac
+import radio_scheduler as rs
+from datetime import datetime as _sched_dt   # scheduler: next_fire computation
 
 
 def _load_env_file(path):
@@ -281,6 +283,21 @@ def asc(b):
     return "".join((chr(x) if 32 <= x < 127 else " ") for x in b)
 
 
+def _split_mem_line(line):
+    """Split a memory-channel line into (name, idx).
+
+    Both the 00/99 dial-step handler and the 00/90 V/M-state handler receive
+    an ASCII run of the form "<name>   <idx>" where <idx> is a zero-padded
+    2-4 digit memory index. A name part WITH a letter is the held name; an
+    index-only run (no letter) is the VFO condition. Returns (name, idx) with
+    either possibly None/empty — the caller decides what each case means.
+    """
+    parts = line.rsplit(None, 1)
+    if len(parts) == 2 and re.fullmatch(r"0*\d{2,4}", parts[1]):
+        return parts[0].strip(), int(parts[1])
+    return line, None
+
+
 def datetime_clean(text):
     """Collapse a 0f-blank-scattered date-time field to its on-screen form.
     The base sends the datetime with 0f blanks INSIDE the digit fields
@@ -436,11 +453,7 @@ def decode_base_fields(ctx, pl, now):
             # reject on that (boundary-free so glued or spaced forms both match).
             if re.search(r"\d{2,3}\.\d{3}", line):
                 return
-            parts = line.rsplit(None, 1)
-            if len(parts) == 2 and re.fullmatch(r"0*\d{2,4}", parts[1]):
-                name, idx = parts[0].strip(), int(parts[1])
-            else:
-                name, idx = line, None
+            name, idx = _split_mem_line(line)
             if name and re.search(r"[A-Za-z]", name):
                 sc["mem_name"] = name
                 if idx is not None:
@@ -466,11 +479,7 @@ def decode_base_fields(ctx, pl, now):
         runs = ascii_runs(body)
         if runs:
             line = max(runs, key=len).strip()
-            parts = line.rsplit(None, 1)
-            if len(parts) == 2 and re.fullmatch(r"0*\d{2,4}", parts[1]):
-                name, idx = parts[0].strip(), int(parts[1])
-            else:
-                name, idx = line, None
+            name, idx = _split_mem_line(line)
             if name and re.search(r"[A-Za-z]", name):
                 sc["mem_name"] = name
                 if idx is not None:
@@ -676,6 +685,447 @@ class Stats:
         return sum(n for t, s, n in self.sample if s == side and now - t <= 5) / 5.0
 
 
+# ---------------------------------------------------------------- head status
+# On-head link-health indicators. Gated OFF
+# by default; RADIO_BRIDGE_HEAD_STATUS=on enables in-transit label surgery on
+# the base->head display chunks (Half A). The pure functions below are the
+# only logic in the feature — anything they don't fully understand is
+# returned byte-identical, so a bug here can never corrupt the radio's
+# display (worst case: the slots stay blank).
+#
+# Design (rev 6, 2026-12-01): a single label BLINKS in ONE softkey slot only —
+# exactly like the RPT indicator. By default it occupies the LAST slot
+# (HEAD_STATUS_SLOT_IDX = LABEL_SLOTS-1, i.e. "slot 6" on the head) so it sits
+# out of the way of the primary function keys; set HEAD_STATUS_SLOT_IDX to 0
+# for the original first-slot position. Every HEAD_STATUS_BLINK_S seconds that
+# slot alternates between the radio's own label and our text (default "COM");
+# all other slots are NEVER touched, so the rest of the row stays intact.
+# Because the surgery is in-transit, the "original" is always the incoming
+# chunk itself — no stored state, no race with live screen updates. The label,
+# blink period and slot index are configurable; the feature is OFF unless
+# RADIO_BRIDGE_HEAD_STATUS=on.
+HEAD_STATUS_ENABLED = os.environ.get("RADIO_BRIDGE_HEAD_STATUS", "off").lower() in ("on", "1", "true")
+# 5 == LABEL_SLOT_W (defined below); a longer label is truncated to one slot.
+HEAD_STATUS_LABEL = (os.environ.get("RADIO_BRIDGE_HEAD_STATUS_LABEL", "COM") or "COM").strip()[:5]
+try:
+    HEAD_STATUS_BLINK_S = float(os.environ.get("RADIO_BRIDGE_HEAD_STATUS_BLINK_S", "1") or 1)
+except ValueError:
+    HEAD_STATUS_BLINK_S = 1.0
+if HEAD_STATUS_BLINK_S < 0.2:
+    HEAD_STATUS_BLINK_S = 0.2
+# Pause the whole indicator (both Half A in-transit surgery AND Half B forced
+# repaints) while the operator is using the radio: any head->base input frame
+# (button press, knob turn, menu nav — anything that is not the 10 Hz idle
+# poll) arms a HEAD_STATUS_PAUSE_S countdown. The forced repaints fight the
+# base's own repaints while the dial is turning (frequency jumps around), so
+# the indicator must stand down during active use and resume on its own after
+# HEAD_STATUS_PAUSE_S of no head input.
+HEAD_STATUS_PAUSE_S = 30.0
+
+# The softkey label row is a fixed grid of 6 slots x 5 chars at the tail of
+# the main-screen `FE 00 68 <332> FD` full-screen chunk (334 bytes total):
+#   slot n occupies [LABEL_GRID_OFF + 5n : LABEL_GRID_OFF + 5n + 5]
+# Verified against 19 captured chunks (2026-12-01): the main VFO screen fills
+# all six slots (`F-1  V/M  CALL MW   SCAN MONI`), RPT mode leaves slots 3-6
+# blank (`RPT  MONI                     `). A trailing space follows the grid.
+LABEL_GRID_OFF = 303
+LABEL_SLOTS = 6
+LABEL_SLOT_W = 5
+# Total length of the main-screen full-screen chunk (`FE 00 68 <332> FD`).
+# This is the only screen whose softkey grid we have fully tabulated, so it
+# doubles as the "verified main screen" gate for features that depend on a
+# known slot->function mapping (e.g. the inverted blink).
+MAIN_SCREEN_CHUNK_LEN = 334
+# Which softkey slot the blinking label occupies (0-indexed). Default is the
+# LAST slot (index LABEL_SLOTS-1 = "slot 6" on the head) so it sits out of the
+# way of the primary function keys; set to 0 for the original first-slot
+# position. The label is always padded/truncated to LABEL_SLOT_W.
+HEAD_STATUS_SLOT_IDX = LABEL_SLOTS - 1
+
+# Inverted (light-on-dark) blink, matching the RPT flash aesthetic. The head
+# inverts a softkey when it receives `FE 00 67 <code> FD` with a non-zero code
+# and clears it on `FE 00 67 00 FD` (verified from captures: a MONI press makes
+# the base send fe006717fd, release sends fe006700fd — and NO display chunk, so
+# the head inverts its existing screen in place). The code is FUNCTION-coded,
+# not position-coded: 0x17 = MONI, which occupies slot 6 on the main VFO screen
+# — exactly our default status slot. We only emit the inversion when the stored
+# screen is a verified main-screen chunk (334 bytes), so a parked menu/list
+# screen never lights a stray softkey whose function isn't in our slot.
+# Gated off with RADIO_BRIDGE_HEAD_STATUS_INVERT=off; the code is overridable in
+# case the status slot ever moves to a different function.
+HEAD_STATUS_INVERT = os.environ.get("RADIO_BRIDGE_HEAD_STATUS_INVERT", "on").lower() in ("on", "1", "true")
+try:
+    HEAD_STATUS_INVERT_CODE = int(os.environ.get("RADIO_BRIDGE_HEAD_STATUS_INVERT_CODE", "0x17"), 0) & 0xFF
+except ValueError:
+    HEAD_STATUS_INVERT_CODE = 0x17
+# The softkey FUNCTION whose code we know, as it appears in the label grid.
+# The inversion is only emitted when this function occupies the status slot —
+# on other screens (e.g. RPT mode, where MONI sits in slot 2) the same code
+# would light a DIFFERENT slot than our text, so we skip the inversion and
+# fall back to plain text blinking.
+HEAD_STATUS_INVERT_LABEL = os.environ.get("RADIO_BRIDGE_HEAD_STATUS_INVERT_LABEL", "MONI").strip() or "MONI"
+
+
+def _label_grid_off(chunk):
+    """Offset of the 6-slot label grid inside a display chunk, or None.
+
+    The 334-byte main-screen chunk uses the verified fixed offset. Other
+    chunk lengths (menu/list screens — to be tabulated in spike step 4) fall
+    back to content search: the grid is the last run of printable-ASCII-plus-
+    spaces that is at least one full grid long and sits in the chunk tail.
+    None => 'don't understand this chunk' => caller passes it through."""
+    if len(chunk) == MAIN_SCREEN_CHUNK_LEN:
+        return LABEL_GRID_OFF
+    grid = LABEL_SLOTS * LABEL_SLOT_W          # 30 bytes
+    lo = max(0, len(chunk) - grid - 16)        # the grid lives at the tail
+    for off in range(len(chunk) - grid, lo - 1, -1):
+        seg = chunk[off:off + grid]
+        if all(b == 0x20 or 0x30 <= b < 0x7f for b in seg):
+            # require at least one non-space (an all-space tail is not a row)
+            if any(b != 0x20 for b in seg):
+                return off
+    return None
+
+
+def head_status_phase(now=None):
+    """Blink phase: 1 = show our label in the status slot, 0 = show the radio's own.
+
+    First half of each HEAD_STATUS_BLINK_S window shows the label (the point
+    of the feature), second half restores the radio's own row. `now` is
+    injectable for tests; defaults to time.monotonic()."""
+    t = time.monotonic() if now is None else float(now)
+    return 1 if (t % HEAD_STATUS_BLINK_S) < (HEAD_STATUS_BLINK_S / 2.0) else 0
+
+
+def surgery_display_chunk(chunk, label, show_status=True):
+    """Blink a single label into the status slot of a display chunk's softkey row.
+
+    Pure and total: returns the input byte-identical unless `chunk` is a
+    well-formed `FE 00 68 … FD` frame whose label grid we can locate AND
+    show_status is true AND label is non-empty. Exactly ONE slot is written —
+    HEAD_STATUS_SLOT_IDX (default: the last slot), padded to LABEL_SLOT_W (a
+    longer label was already truncated at config time); every other slot keeps
+    whatever the radio sent. show_status=False (blink off-phase) or an empty
+    label returns the chunk untouched."""
+    if not label or not show_status:
+        return chunk
+    if not isinstance(chunk, (bytes, bytearray)) or len(chunk) < 8:
+        return chunk
+    if chunk[0] != SOH or chunk[-1] != EOH or chunk[1:3] != b"\x00\x68":
+        return chunk
+    off = _label_grid_off(bytes(chunk))
+    if off is None:
+        return chunk
+    slot = off + HEAD_STATUS_SLOT_IDX * LABEL_SLOT_W
+    if slot + LABEL_SLOT_W > len(chunk) - 1:      # keep the trailing byte
+        return chunk
+    out = bytearray(chunk)
+    out[slot:slot + LABEL_SLOT_W] = (label[:LABEL_SLOT_W].ljust(LABEL_SLOT_W)).encode("ascii", "replace")
+    return bytes(out)
+
+
+def apply_head_status(data, now=None):
+    """Half A pump hook: blink the label into slot 0 of every complete display
+    chunk in `data` while the blink phase shows it.
+
+    Runs on the base->head path only, BEFORE dst.write and capture (captures
+    must record what the head actually saw). Returns data unchanged when the
+    feature is off, the blink is in its original-label half, or no chunk was
+    modified — zero diff for the common case. Incomplete trailing bytes (a
+    chunk still arriving) are passed through untouched."""
+    if not head_status_active():
+        return data
+    if head_status_paused(now):
+        return data
+    if head_status_phase(now) != 1:
+        return data
+    data = bytes(data)
+    out = bytearray()
+    i = 0
+    changed = False
+    while True:
+        s = data.find(b"\xfe\x00\x68", i)
+        if s < 0:
+            out += data[i:]
+            break
+        e = data.find(b"\xfd", s + 1)
+        if e < 0:
+            out += data[s:]                          # incomplete — forward as-is
+            break
+        frame = data[s:e + 1]
+        new = surgery_display_chunk(frame, HEAD_STATUS_LABEL, show_status=True)
+        if new != frame:
+            changed = True
+        out += new
+        i = e + 1
+    return bytes(out) if changed else data
+
+
+# Half B state: the last ORIGINAL base->head display chunk (pre-surgery) so a
+# silence self-refresh can re-send it with the current blink phase. An idle
+# radio sends NO new display chunks (only small status/freq frames), so
+# without this the blink would freeze on an idle screen. Guarded by a lock;
+# only touched on the pump thread (write) and the refresh thread (read).
+HEAD_STATUS = {"last_chunk": None, "last_chunk_t": 0.0, "lock": threading.Lock(),
+               "acc": bytearray(), "seq": 0}
+HEAD_STATUS_SILENCE_S = 5.0     # no display chunk this long -> self-refresh takes over
+HEAD_STATUS_RESEND_S = 0.2      # tick cadence (tracks the 1 s phase edge cleanly)
+# Runtime on/off: env RADIO_BRIDGE_HEAD_STATUS is the BOOT default; the web
+# RigPanel "COM Status" toggle flips `active` at runtime without a restart.
+HEAD_STATUS_ACTIVE = HEAD_STATUS_ENABLED
+# Last head->base INPUT frame (anything but the idle poll): arms the pause.
+HEAD_STATUS_LAST_INPUT_T = 0.0
+
+
+def head_status_active():
+    """Runtime gate: env-enabled AND not web-toggled-off."""
+    return HEAD_STATUS_ENABLED and HEAD_STATUS_ACTIVE
+
+
+def set_head_status_active(on, actor=""):
+    """Web toggle: turn the COM indicator on/off at runtime (no restart)."""
+    global HEAD_STATUS_ACTIVE
+    if not HEAD_STATUS_ENABLED:
+        return False, "feature disabled by env (RADIO_BRIDGE_HEAD_STATUS)"
+    HEAD_STATUS_ACTIVE = bool(on)
+    print("head status: %s by %s" % ("ON" if on else "OFF", actor or "web"), flush=True)
+    return True, None
+
+
+def head_status_paused(now=None):
+    """True while the operator is using the radio (any non-poll head input
+    within HEAD_STATUS_PAUSE_S). Both Half A and Half B stand down."""
+    t = time.monotonic() if now is None else float(now)
+    last = HEAD_STATUS_LAST_INPUT_T
+    return bool(last) and (t - last) < HEAD_STATUS_PAUSE_S
+
+
+def note_head_input():
+    """Record a head->base input frame (press/knob/menu). The 10 Hz idle poll
+    is NOT input — it must not arm the pause."""
+    global HEAD_STATUS_LAST_INPUT_T
+    HEAD_STATUS_LAST_INPUT_T = time.monotonic()
+
+
+# Last screen buffer survives bridge restarts: a parked base sends no new
+# chunks, so without persistence the blink dies on every restart until the
+# operator touches the radio again.
+HEAD_STATUS_STORE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                 "head_status_last_chunk.hex")
+
+
+def _persist_last_chunk(chunk):
+    """Best-effort: keep the last screen buffer across bridge restarts."""
+    try:
+        with open(HEAD_STATUS_STORE, "w") as f:
+            f.write(chunk.hex())
+    except OSError:
+        pass
+
+
+def _load_persisted_chunk():
+    """Boot seed: a chunk saved before the last restart.
+
+    Returns (bytes, True) if a persisted buffer was loaded. It is marked
+    already-stale so Half B starts replaying it right after the silence gate;
+    a real base chunk arriving any time supersedes it immediately."""
+    try:
+        with open(HEAD_STATUS_STORE) as f:
+            b = bytes.fromhex(f.read().strip())
+        if (len(b) >= 8 and b[:3] == b"\xfe\x00\x68" and b[-1:] == b"\xfd"):
+            return b, True
+    except (OSError, ValueError):
+        pass
+    return None, False
+
+
+def note_base_chunk(data):
+    """Record the last complete original `00 68` chunk seen on the base side.
+
+    Called by the pump before surgery, on EVERY base read. Chunks can span
+    two reads (334 bytes at 38400 baud vs. whatever was buffered), so a small
+    bounded accumulator reassembles across calls. Stores pre-surgery bytes so
+    Half B always has the freshest real screen buffer to re-send. Also tracks
+    the base's own refresh sequence counter (`FE 04 40 <n> FD`) so Half B can
+    continue it without colliding with a value the base just used."""
+    if not HEAD_STATUS_ENABLED:
+        return
+    acc = HEAD_STATUS["acc"]
+    acc += data
+    last = None
+    i = 0
+    while True:
+        s = acc.find(b"\xfe\x00\x68", i)
+        if s < 0:
+            del acc[:max(0, len(acc) - 2)]   # keep a possible chunk start
+            break
+        e = acc.find(b"\xfd", s + 1)
+        if e < 0:
+            del acc[:s]                      # wait for the rest of the chunk
+            break
+        last = bytes(acc[s:e + 1])
+        i = e + 1
+    # refresh counter frame (may be before or after the chunk in the stream)
+    s = acc.find(b"\xfe\x04\x40")
+    if s >= 0:
+        e = acc.find(b"\xfd", s + 1)
+        if e >= 0 and e - s == 5:
+            with HEAD_STATUS["lock"]:
+                HEAD_STATUS["seq"] = (acc[s + 3] + 1) & 0xFF
+    if i > 0:
+        del acc[:i]
+    if len(acc) > 4096:
+        del acc[:len(acc) - 2]               # bound a runaway (no FE seen)
+    if last is not None:
+        with HEAD_STATUS["lock"]:
+            HEAD_STATUS["last_chunk"] = last
+            HEAD_STATUS["last_chunk_t"] = time.monotonic()
+        _persist_last_chunk(last)
+
+
+def next_refresh_counter():
+    """The next `FE 04 40 <n> FD` refresh-counter frame, incrementing.
+
+    The head commits a display chunk only when it is accompanied by a FRESH
+    sequence counter (verified: real repaints are always `00 68` + `fe0440 n`;
+    a replayed bare chunk with no new counter is ignored — that is why the
+    blink only appeared while the operator jogged the dial). Wraps 0-255."""
+    with HEAD_STATUS["lock"]:
+        n = HEAD_STATUS["seq"]
+        HEAD_STATUS["seq"] = (n + 1) & 0xFF
+    return b"\xfe\x04\x40" + bytes([n]) + b"\xfd"
+
+
+def inversion_frame(phase):
+    """Pure: the `FE 00 67 <code> FD` softkey-inversion frame for a blink phase.
+
+    The head inverts its already-shown screen in place from this frame alone
+    (a real MONI press sends exactly fe006717fd with no display chunk), so it
+    is appended AFTER the replayed chunk + refresh counter, matching the
+    base's own ordering.
+
+    Which phase carries the code is a PHASE-OFFSET correction, not the naive
+    "light while our text shows": the head applies the softkey inversion half
+    a blink-period out of step with the text repaint, so an 'on' emitted during
+    the label (COM) half visually lands on the ORIGINAL (MONI) half. We
+    therefore emit the code on phase 0 and clear it on phase 1 — after that
+    offset the dark background follows COM (our label), which is the intended
+    look (light COM text on a dark slot, MONI normal). Verified against the
+    live head: with the code on phase 1 the dark bg sat on MONI instead."""
+    code = HEAD_STATUS_INVERT_CODE if phase == 0 else 0x00
+    return b"\xfe\x00\x67" + bytes([code]) + b"\xfd"
+
+
+def half_b_inversion(chunk, phase):
+    """Pure: the inversion frame to append after a Half B replay, or b''.
+
+    Emitted only when ALL of these hold (the pure functions are the only
+    logic in the feature — anything they don't fully understand is skipped):
+      * the inverted blink is enabled;
+      * the stored screen is a verified main-screen chunk (334 bytes);
+      * the status slot of that ORIGINAL chunk holds the known function
+        (HEAD_STATUS_INVERT_LABEL, default "MONI"). The inversion code is
+        FUNCTION-coded, not position-coded: on a screen where MONI sits in a
+        different slot (e.g. RPT mode — MONI is slot 2 there), sending the
+        same code would light a DIFFERENT softkey than our text, so we skip
+        the inversion and fall back to plain text blinking.
+    phase 1 lights the status softkey, phase 0 clears it."""
+    if not HEAD_STATUS_INVERT:
+        return b""
+    if chunk is None or len(chunk) != MAIN_SCREEN_CHUNK_LEN:
+        return b""
+    off = _label_grid_off(bytes(chunk))
+    if off is None:
+        return b""
+    slot = off + HEAD_STATUS_SLOT_IDX * LABEL_SLOT_W
+    label = chunk[slot:slot + LABEL_SLOT_W].decode("ascii", "replace").strip()
+    if label != HEAD_STATUS_INVERT_LABEL:
+        return b""
+    return inversion_frame(phase)
+
+
+def half_b_outbound(last_chunk, age, now):
+    """Pure decision for one Half B tick: the bytes to re-send, or None.
+
+    Fires when a display chunk has been STALE (no new `00 68` from the base
+    for HEAD_STATUS_SILENCE_S) — NOT on byte-rate silence: an idle base still
+    streams small status frames forever, it just stops sending screens. The
+    re-sent buffer is the last real chunk with labels set to the current blink
+    phase (label half -> rewritten slot 0, original half -> untouched).
+    Once a chunk has been seen it is replayed INDEFINITELY (a parked base
+    never sends another, so there is no staleness cap — the radio's own
+    repaints stay authoritative because any new real chunk re-enters the
+    store and resets the silence gate). None only when we have never seen a
+    chunk at all (boot edge case: the head already shows the pre-restart
+    screen; replaying a template would paint wrong frequencies)."""
+    if last_chunk is None or age is None:
+        return None
+    if age < HEAD_STATUS_SILENCE_S:
+        return None
+    phase = head_status_phase(now)
+    return surgery_display_chunk(last_chunk, HEAD_STATUS_LABEL,
+                                 show_status=(phase == 1))
+
+
+def head_status_refresh_loop(br):
+    """Half B: keep the blink alive when the base stops sending screens.
+
+    A daemon thread ticking every HEAD_STATUS_RESEND_S (0.2 s — tracks the
+    1 s phase edge cleanly). While no display chunk has arrived for
+    HEAD_STATUS_SILENCE_S, it re-sends the last original chunk through the SAME
+    head-side write path the pump uses — but only on a PHASE EDGE (label<->
+    original), so each blink cycle produces exactly two redraws: a clean blink
+    with minimal wire traffic. A new real chunk resets the staleness timer and
+    the live in-transit path (Half A) takes over again. Once a chunk has been
+    seen it is replayed indefinitely (a parked base never sends another); the
+    boot seed from _load_persisted_chunk() covers restarts."""
+    last_phase = None
+    while True:
+        time.sleep(HEAD_STATUS_RESEND_S)
+        now = time.monotonic()
+        # Stand down entirely when the operator has toggled it off in the web
+        # UI, or is actively using the radio (any non-poll head input within
+        # HEAD_STATUS_PAUSE_S). Reset last_phase so a resume starts clean.
+        if not head_status_active() or head_status_paused(now):
+            last_phase = None
+            continue
+        with HEAD_STATUS["lock"]:
+            chunk = HEAD_STATUS["last_chunk"]
+            age = (now - HEAD_STATUS["last_chunk_t"]) if HEAD_STATUS["last_chunk_t"] else None
+        out = half_b_outbound(chunk, age, now)
+        if out is None:
+            last_phase = None
+            continue
+        phase = head_status_phase(now)
+        if phase == last_phase:
+            continue                        # already showing this half — no redraw
+        try:
+            # The head commits a redraw only on a FRESH sequence counter, so
+            # each replayed screen must be followed by an incrementing
+            # `FE 04 40 <n> FD` exactly as the real base sends it. When the
+            # inverted blink is enabled and the stored screen is one we fully
+            # understand (main screen with MONI in the status slot), also
+            # append the softkey-inversion frame so the label half shows
+            # light-on-dark like the RPT flash. Pure decision — see
+            # half_b_inversion(); b'' leaves the payload exactly as before.
+            payload = out + next_refresh_counter()
+            payload += half_b_inversion(chunk, phase)
+            br.head.write(payload)
+        except Exception:
+            pass
+        try:
+            off = _label_grid_off(out)
+            sl = (out[off + HEAD_STATUS_SLOT_IDX * LABEL_SLOT_W:
+                     off + HEAD_STATUS_SLOT_IDX * LABEL_SLOT_W + LABEL_SLOT_W]
+                  .decode("ascii", "replace")) if off is not None else ""
+        except Exception:
+            sl = ""
+        print("head status: resend %s (age %.0fs) slot%d=%r"
+              % ("LABEL" if phase == 1 else "ORIGINAL", age,
+                 HEAD_STATUS_SLOT_IDX + 1, sl), flush=True)
+        last_phase = phase
+
+
 # ---------------------------------------------------------------- capture
 class BridgeCapture:
     def __init__(self):
@@ -834,7 +1284,41 @@ def capture_delete(name):
 
 
 # ---------------------------------------------------------------- ports
-class Port:
+class _PortBase:
+    """Shared surface for Port (serial) and NetPort (TCP stream): the two
+    transport classes differ only in how ensure()/read_avail()/read() reach
+    their bytes, but drop() and write() are byte-for-byte identical — same
+    lock/ensure/close/stats shape. Kept here so a change to one can't drift
+    from the other (they were copy-pasted and had started to)."""
+
+    def drop(self, why):
+        with self._lock:
+            s, self.ser = self.ser, None
+        if s is not None:
+            try:
+                s.close()
+            except Exception:
+                pass
+        self.stats.err[self.name] = why
+        self.stats.up[self.name] = False
+
+    def write(self, data, count_tx=True):
+        with self._wl:
+            s = self.ensure()
+            if s is None:
+                return False
+            try:
+                s.write(data)
+                s.flush()
+                if count_tx:
+                    self.stats.tx_bytes[self.name] += len(data)
+                return True
+            except Exception as e:
+                self.drop("tx: %s" % e)
+                return False
+
+
+class Port(_PortBase):
     """One CP2102 adapter = one serial port. name = which unit it sits on:
     'base' adapter wires to the BASE unit's pins, 'head' adapter to the
     HEAD unit's pins. Auto-reconnects; all writes to a port share _wl."""
@@ -936,32 +1420,6 @@ class Port:
             return node_ino != os.fstat(s.fileno()).st_ino
         except OSError:
             return True    # our fd is no longer open -> reopen
-
-    def drop(self, why):
-        with self._lock:
-            s, self.ser = self.ser, None
-        if s is not None:
-            try:
-                s.close()
-            except Exception:
-                pass
-        self.stats.err[self.name] = why
-        self.stats.up[self.name] = False
-
-    def write(self, data, count_tx=True):
-        with self._wl:
-            s = self.ensure()
-            if s is None:
-                return False
-            try:
-                s.write(data)
-                s.flush()
-                if count_tx:
-                    self.stats.tx_bytes[self.name] += len(data)
-                return True
-            except Exception as e:
-                self.drop("tx: %s" % e)
-                return False
 
     def read_avail(self):
         with self._lock:
@@ -1075,7 +1533,7 @@ class _NetHandle:
             pass
 
 
-class NetPort:
+class NetPort(_PortBase):
     """A Port whose bytes ride a TCP connection to head_link_server.py on
     another machine. path is 'tcp://host:port'; auth is the shared
     HEAD_LINK_TOKEN (env / ~/.radio-bridge.env)."""
@@ -1132,32 +1590,6 @@ class NetPort:
         self.stats.up[self.name] = True
         print("port %s: linked to %s" % (self.name, self.path), flush=True)
         return h
-
-    def drop(self, why):
-        with self._lock:
-            s, self.ser = self.ser, None
-        if s is not None:
-            try:
-                s.close()
-            except Exception:
-                pass
-        self.stats.err[self.name] = why
-        self.stats.up[self.name] = False
-
-    def write(self, data, count_tx=True):
-        with self._wl:
-            s = self.ensure()
-            if s is None:
-                return False
-            try:
-                s.write(data)
-                s.flush()
-                if count_tx:
-                    self.stats.tx_bytes[self.name] += len(data)
-                return True
-            except Exception as e:
-                self.drop("tx: %s" % e)
-                return False
 
     def read_avail(self):
         with self._lock:
@@ -1244,6 +1676,13 @@ class Bridge:
             now = time.monotonic()
             self.stats.rx_bytes[side] += len(d)
             self.stats.add_rate(side, len(d))
+            # Half A: rewrite display-chunk
+            # softkey labels on the base->head path ONLY, before dst.write and
+            # capture (captures must record what the head actually saw). No-op
+            # byte-for-byte when the feature is off or nothing changed.
+            if side == "base":
+                note_base_chunk(d)
+                d = apply_head_status(d)
             # cross to the OTHER unit FIRST — lowest latency, nothing lost
             dst.write(d)
             self._scan(side, now, d, buf, injected=False)
@@ -1267,9 +1706,17 @@ class Bridge:
         st = self.stats
         st.frames[side] += 1
         if side == "head":
-            if pl == b"\x00\x00":
+            is_poll = (pl == b"\x00\x00")
+            if is_poll:
                 st.polls += 1
-            elif len(pl) >= 4 and pl[0] == 0x10 and pl[1] != 0x00:
+            else:
+                # Any NON-poll head->base frame is operator input (button
+                # press, knob turn, menu nav). Arms the COM-indicator pause so
+                # the forced repaints stand down while the radio is in use.
+                # The 10 Hz idle poll above deliberately does NOT arm it.
+                if head_status_active():
+                    note_head_input()
+            if (not is_poll) and len(pl) >= 4 and pl[0] == 0x10 and pl[1] != 0x00:
                 st.keys += 1
             ev = {
                 "t": time.strftime("%H:%M:%S"),
@@ -1945,9 +2392,6 @@ RIG_OP = {
     "ptt":          lambda a: ["set_ptt", "1" if a.get("on", True) else "0"],
     "vfo":          lambda a: ["set_vfo", _rig_arg("vfo", a["vfo"])],
 }
-RIG_LEVELS = ("AF", "SQL", "RFPOWER", "MICGAIN", "VOXGAIN")
-RIG_FUNCS = ("VOX", "TONE", "TSQL", "CSQL", "DUAL_WATCH", "DSQL")
-RIG_RFPOWER_MIN = 0.05     # backend floor for RFPOWER (verified: 0.05..1.0)
 
 
 # ---------------------------------------------------------------- per-VFO
@@ -2505,6 +2949,109 @@ class RigctlClient:
                 on = str(1 if args.get("on") not in (False, 0, "0", "off") else 0)
                 VFO_STATE.set(wkey, sql={args.get("func").lower(): on})
         return ok, self._log_op(op, ok, msg)
+
+    def write_argv(self, argv, op="batch"):
+        """Run a pre-built rigctl argv batch in one session call. Returns
+        (ok, {op, msg}) like write(). Used by the scheduler's VFO-B sub-batch:
+        the batch is self-pinning (starts `set_vfo Sub`, ends `set_vfo Main`),
+        so it reaches the Sub VFO without disturbing the operator's display —
+        the same flip-write-restore the sub_freq wheel uses, just multi-op."""
+        if not argv:
+            return False, self._log_op(op, False, "empty batch")
+        side = self._cur_side()
+        with self.lock:
+            rc, out, err = self._rigctl(list(argv), RIGCTL_CMD_S, side=side)
+        ok = rc == 0
+        msg = (out.strip() or err).strip()
+        if ok:
+            # keep the state cache honest after a write (same as write())
+            self.state_wall = 0.0
+        return ok, self._log_op(op, ok, msg)
+
+    def capture_flip_read(self):
+        """One-shot dual-VFO flip-read for profile CAPTURE.
+
+        The CI-V plane reads only the SELECTED VFO, and we never flip per poll
+        (a flip yanks the operator's screen). Capture is operator-initiated, so
+        a brief display flip to read BOTH bands' full per-channel state —
+        including VFO B's CTCSS/DCS tone + squelch, the documented capture gap
+        that a normal snapshot leaves null — is acceptable. One batched call:
+        pin Main, read VFO A + radio-level; pin Sub, read VFO B; restore the
+        operator's current side (the display ends where it started). Returns a
+        profile-shaped dict {vfo_a, vfo_b, radio, xband_rpt, macros}; the
+        caller fills xband_rpt from the decoded RPT state. None on a failed
+        read (e.g. repeater mode locking CI-V out — turn it off and retry)."""
+        restore = "Sub" if ACTIVE_VFO.get("vfo") == "B" else "Main"
+        vfo_read = ["f", "m", "c", "d", "get_ctcss_sql", "get_dcs_sql",
+                    "l", "AF", "l", "SQL", "l", "RFPOWER"]      # 10 lines
+        radio_read = ["i", "s", "r", "o", "get_powerstat",
+                      "u", "VOX", "u", "TONE", "u", "DUAL_WATCH",
+                      "l", "MICGAIN", "l", "VOXGAIN"]            # 11 lines
+        argv = (["set_vfo", "Main"] + vfo_read + radio_read +
+                ["set_vfo", "Sub"] + vfo_read +
+                ["set_vfo", restore])                            # 31 out lines
+        with self.lock:
+            rc, out, err = self._rigctl(argv, RIGCTL_CMD_S,
+                                        side=self._cur_side())
+        lines = [l.strip() for l in out.splitlines()]
+        if rc != 0 or len(lines) < 31:
+            self._log_op("capture_flip_read", False,
+                         (err or out[:120]).strip() or "short read")
+            return None
+
+        def num(i):
+            v = lines[i].strip()
+            if not v or v.lower().startswith("error"):
+                return None
+            try:
+                f = float(v)
+                return int(f) if f == int(f) else f
+            except ValueError:
+                return v
+
+        def flag(i):
+            return 1 if lines[i].strip() in ("1", 1, True) else 0
+
+        def tone_block(base):
+            ct = num(base + 3)
+            dc = num(base + 4)
+            ctcss_sql = flag(base + 5)
+            dcs_sql = flag(base + 6)
+            return {
+                "freq_hz": num(base),
+                "mode": lines[base + 1] or None,
+                "passband": num(base + 2),
+                # tone/code only meaningful when that SQL type is on
+                "ctcss_tone_hz": (float(ct) if isinstance(ct, (int, float))
+                                  else None) if ctcss_sql else None,
+                "dcs_code": (int(dc) if isinstance(dc, (int, float))
+                             else None) if dcs_sql else None,
+                "ctcss_sql": ctcss_sql,
+                "dcs_sql": dcs_sql,
+                "af": num(base + 7),
+                "sql": num(base + 8),
+                "rfpower": num(base + 9),
+            }
+
+        vfo_a = tone_block(0)      # Main block: lines 0..9
+        vfo_b = tone_block(21)     # Sub block:  lines 21..30
+        split = {"freq_hz": num(10)} if num(10) is not None else None
+        radio = {
+            "active_vfo": ACTIVE_VFO.get("vfo"),
+            "powerstat": flag(15),
+            "split": split,
+            "rptr_shift": (lines[13] or None),
+            "rptr_offs_hz": num(14),
+            "func_vox": flag(16),
+            "func_tone": flag(17),
+            "func_dual_watch": flag(18),
+            "level_micgain": num(19),
+            "level_voxgain": num(20),
+        }
+        prof = {"vfo_a": vfo_a, "vfo_b": vfo_b, "radio": radio,
+                "xband_rpt": None, "macros": []}
+        self._log_op("capture_flip_read", True)
+        return prof
 
     def _target_vfo_key(self, argv):
         """Which VFO key ('Main'/'Sub') a write batch targets: the LAST
@@ -3181,6 +3728,12 @@ class Handler(BaseHTTPRequestHandler):
             "names": {k: v.get("name", "") for k, v in load_map().items()},
             "opener_warn": bool(OPENER_WARN),
             "power": POWER.state(),
+            "head_status": {
+                "enabled": HEAD_STATUS_ENABLED,
+                "active": HEAD_STATUS_ACTIVE,
+                "paused": head_status_paused(now),
+                "label": HEAD_STATUS_LABEL,
+            },
         }
 
     def do_GET(self):
@@ -3232,6 +3785,43 @@ class Handler(BaseHTTPRequestHandler):
             with POWER.log_lock:
                 log = list(reversed(POWER.log))
             self._json({"events": log[:60]})
+        elif p == "/json/scheduler/profiles":
+            # Profile list — open read (the UI paints the panel for a logged-in
+            # tab; mutation is JWT-gated below). The name is the store KEY and
+            # is deliberately not stored inside the object, so attach it here:
+            # clients iterate Object.values() and need `p.name` to render,
+            # delete, and re-key (rename) each profile.
+            if SCHED is None:
+                self._json({"profiles": {}})
+            else:
+                out = {}
+                for k, v in SCHED.profiles.view().items():
+                    if isinstance(v, dict):
+                        v = dict(v)
+                        v["name"] = k
+                    out[k] = v
+                self._json({"profiles": out})
+        elif p == "/json/scheduler/schedules":
+            # Schedule list with a computed next_fire so the UI can show a
+            # human line ("Mon 19:00") without re-deriving cron. A cron
+            # schedule missing next_fire (freshly added, engine not yet ticked)
+            # gets one here from now; the stored value is left untouched.
+            if SCHED is None:
+                self._json({"schedules": {}})
+            else:
+                now = _sched_dt.fromtimestamp(time.time())
+                out = {}
+                for sid, s in SCHED.schedules.view().items():
+                    s = dict(s)
+                    if s.get("cron") and not s.get("next_fire"):
+                        nf = rs.next_cron_fire(s["cron"], now)
+                        if nf:
+                            s["next_fire"] = nf.strftime("%Y-%m-%dT%H:%M:%S")
+                    out[sid] = s
+                self._json({"schedules": out})
+        elif p == "/json/scheduler/revert":
+            # Pending auto-reverts (the "will revert at HH:MM" indicator).
+            self._json({"reverts": SCHED.pending_reverts() if SCHED else []})
         else:
             self._json({"error": "not found"}, 404)
 
@@ -3320,10 +3910,238 @@ class Handler(BaseHTTPRequestHandler):
                 hold = req.get("hold_s", None)
                 ok, err = POWER.toggle(actor=who or "", hold_s=hold)
                 self._json({"ok": ok, "error": err, **POWER.state()})
+            elif p in _SCHED_ROUTES:
+                # Scheduler console routes share one dispatch shape
+                # (path -> self._sched_X(req, who)); a table keeps adding a
+                # route to a one-line change instead of another elif.
+                getattr(self, "_sched_" + _SCHED_ROUTES[p])(req, who)
+            elif p == "/json/head_status/toggle":
+                on = bool(req.get("on"))
+                ok, err = set_head_status_active(on, actor=who or "web")
+                self._json({"ok": ok, "error": err,
+                            "active": HEAD_STATUS_ACTIVE,
+                            "enabled": HEAD_STATUS_ENABLED})
             else:
                 self._json({"error": "not found"}, 404)
         except Exception as e:
             self._json({"ok": False, "error": str(e)}, 500)
+
+    # -- scheduler handlers (console side) --------------------------------
+    # All of these are JWT-gated by do_POST before dispatch. Console-driven
+    # calls stamp the caller's identity (`who`) as the actor so a human can see
+    # what they did in the op log, alongside scheduler-fired applies.
+
+    def _sched_require(self):
+        """503 when the engine isn't up (run() hasn't started it yet)."""
+        if SCHED is None:
+            self._json({"ok": False, "error": "scheduler not running"}, 503)
+            return False
+        return True
+
+    def _sched_key(self, req, field, label):
+        """Extract + validate a non-empty string key (`name`/`id`) from req.
+
+        Shared by the profile/schedule save+delete+toggle handlers: they all
+        start with 'pull field off the body, 400 if empty'. Returns the
+        stripped key, or None after sending the 400 (caller returns
+        immediately). `label` is the human noun for the error ("profile name",
+        "schedule id") so messages stay exactly as before.
+        """
+        key = str(req.get(field) or "").strip()
+        if not key:
+            self._json({"ok": False, "error": "%s required" % label}, 400)
+            return None
+        return key
+
+    def _sched_upsert_stamped(self, store, key, obj):
+        """Shared stamp+upsert tail for the save handlers: preserve an existing
+        created_at, stamp updated_at, upsert into the given store. Both profile
+        and schedule saves do exactly this, so it lives here once."""
+        now = _sched_dt.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+        existing = store.get(key)
+        if existing and existing.get("created_at"):
+            obj["created_at"] = existing["created_at"]
+        obj["updated_at"] = now
+        store.upsert(key, obj)
+
+    def _sched_profile_save(self, req, who):
+        if not self._sched_require():
+            return
+        name = self._sched_key(req, "name", "profile name")
+        if name is None:
+            return
+        # body = the profile object; `name` keys the store and is not stored.
+        prof = {k: v for k, v in req.items() if k not in ("name", "prev_name", "_user")}
+        prev = str(req.get("prev_name") or "").strip()
+        self._sched_upsert_stamped(SCHED.profiles, name, prof)
+        renamed = False
+        if prev and prev != name:
+            # Rename (edit changed the name field): drop the old key so the
+            # profile isn't cloned, and re-point any schedules at it so they
+            # keep firing instead of silently orphaning.
+            existed = SCHED.profiles.delete(prev)
+            renamed = bool(existed)
+            for sid, s in list(SCHED.schedules.view().items()):
+                if s.get("profile") == prev:
+                    SCHED.schedules.update_fields(sid, {"profile": name})
+        self._json({"ok": True, "name": name, "renamed_from": prev if renamed else None,
+                    "profile": prof})
+
+    def _sched_profile_delete(self, req, who):
+        if not self._sched_require():
+            return
+        name = self._sched_key(req, "name", "profile name")
+        if name is None:
+            return
+        deleted = SCHED.profiles.delete(name)
+        # Deleting a profile orphans its schedules: disable (not delete) each.
+        disabled = []
+        for sid, s in list(SCHED.schedules.view().items()):
+            if s.get("profile") == name and s.get("enabled"):
+                SCHED.schedules.update_fields(sid, {"enabled": False})
+                disabled.append(sid)
+        self._json({"ok": deleted, "name": name, "disabled_schedules": disabled,
+                    "error": None if deleted else "unknown profile"})
+
+    def _sched_capture(self, req, who):
+        """Snapshot the full live state into a new/edited profile — the primary
+        authoring path. Runs the one-shot dual-VFO flip-read (fills VFO B's
+        tone/DCS + per-band levels, the capture gap), takes XBAND RPT from
+        the current decoded RPT state, writes the profile, returns it."""
+        if not self._sched_require():
+            return
+        name = self._sched_key(req, "name", "profile name")
+        if name is None:
+            return
+        prof = RIGCTL.capture_flip_read()
+        if prof is None:
+            # CI-V locked out (repeater mode on) or rig down — surface the
+            # actionable reason; do NOT write a half profile.
+            self._json({"ok": False,
+                        "error": "capture failed — CI-V unavailable "
+                                 "(is repeater/XBAND RPT on, or the radio off?)"})
+            return
+        # XBAND RPT is head-wire-only: take it from the decoded RPT state.
+        if CTX["last_status_t"]:
+            prof["xband_rpt"] = (time.time() - CTX["last_rpt_lit_t"]) < 1.2
+        now = _sched_dt.utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+        existing = SCHED.profiles.get(name)
+        if existing and existing.get("created_at"):
+            prof["created_at"] = existing["created_at"]
+        prof["updated_at"] = now
+        if req.get("description"):
+            prof["description"] = str(req["description"])
+        elif existing and existing.get("description"):
+            prof["description"] = existing["description"]
+        SCHED.profiles.upsert(name, prof)
+        self._json({"ok": True, "name": name, "profile": prof})
+
+    def _sched_schedule_save(self, req, who):
+        if not self._sched_require():
+            return
+        # A new schedule may omit `id` (the UI sends null) — mint a short
+        # unique one. An explicit id is still honored (edit/replace).
+        sid = str(req.get("id") or "").strip()
+        if not sid:
+            sid = "s-" + uuid.uuid4().hex[:8]
+        once = req.get("once")
+        cron = req.get("cron")
+        has_once = bool(once and str(once).strip())
+        has_cron = bool(cron and str(cron).strip())
+        if has_once == has_cron:
+            self._json({"ok": False,
+                        "error": "exactly one of `once` or `cron` is required"}, 400)
+            return
+        sched = {k: v for k, v in req.items() if k != "_user"}
+        sched["id"] = sid          # the store key is authoritative (UI may send null)
+        if has_cron:
+            # Validate the cron spec (next_cron_fire returns None on a bad
+            # spec or no match in ~5 years) and seed next_fire so the UI can
+            # show it immediately instead of waiting for the engine's first tick.
+            nf = rs.next_cron_fire(str(cron).strip(),
+                                   _sched_dt.fromtimestamp(time.time()))
+            if nf is None:
+                self._json({"ok": False, "error": "invalid cron spec %r" % cron}, 400)
+                return
+            sched["cron"] = str(cron).strip()
+            sched["once"] = None
+            sched["next_fire"] = nf.strftime("%Y-%m-%dT%H:%M:%S")
+        else:
+            sched["once"] = str(once).strip()
+            sched["cron"] = None
+            sched["next_fire"] = None
+        self._sched_upsert_stamped(SCHED.schedules, sid, sched)
+        self._json({"ok": True, "id": sid, "schedule": sched})
+
+    def _sched_schedule_delete(self, req, who):
+        if not self._sched_require():
+            return
+        sid = self._sched_key(req, "id", "schedule id")
+        if sid is None:
+            return
+        deleted = SCHED.schedules.delete(sid)
+        self._json({"ok": deleted, "id": sid,
+                    "error": None if deleted else "unknown schedule"})
+
+    def _sched_schedule_toggle(self, req, who):
+        if not self._sched_require():
+            return
+        sid = self._sched_key(req, "id", "schedule id")
+        if sid is None:
+            return
+        s = SCHED.schedules.get(sid)
+        if not s:
+            self._json({"ok": False, "id": sid, "error": "unknown schedule"})
+            return
+        # Explicit `enabled` wins; otherwise flip the current value.
+        enabled = req.get("enabled")
+        if enabled is None:
+            enabled = not s.get("enabled")
+        else:
+            enabled = bool(enabled)
+        SCHED.schedules.update_fields(sid, {"enabled": enabled})
+        self._json({"ok": True, "id": sid, "enabled": enabled})
+
+    def _sched_apply_now(self, req, who):
+        if not self._sched_require():
+            return
+        # Body: {profile} or {schedule_id}. Actor = the caller's identity so a
+        # forced apply is distinguishable from a scheduler-fired one in the log.
+        res = SCHED.apply_now(profile_name=req.get("profile"),
+                              schedule_id=req.get("schedule_id"),
+                              actor=who or "manual")
+        self._json({"ok": bool(res.get("ok")),
+                    "fatal": bool(res.get("fatal")),
+                    "errors": res.get("errors", []),
+                    "error": res.get("error")})
+
+    def _sched_revert_cancel(self, req, who):
+        if not self._sched_require():
+            return
+        sid = str(req.get("id") or "").strip()
+        if not sid:
+            self._json({"ok": False, "error": "schedule id required"}, 400)
+            return
+        res = SCHED.cancel_revert(sid)
+        self._json({"ok": bool(res.get("ok")), "id": sid,
+                    "error": res.get("error")})
+
+
+# Scheduler console routes: path -> Handler method. do_POST dispatches the
+# whole group through this table (one elif) instead of eight identical
+# `elif p == ...: self._sched_X(req, who)` lines — adding a route is now a
+# one-line change here. Values are the method suffix; do_POST resolves each to
+# getattr(self, "_sched_" + name) and calls it as (req, who).
+_SCHED_ROUTES = {
+    "/json/scheduler/profiles": "profile_save",
+    "/json/scheduler/profiles/delete": "profile_delete",
+    "/json/scheduler/profiles/capture": "capture",
+    "/json/scheduler/schedules": "schedule_save",
+    "/json/scheduler/schedules/delete": "schedule_delete",
+    "/json/scheduler/schedules/toggle": "schedule_toggle",
+    "/json/scheduler/apply-now": "apply_now",
+    "/json/scheduler/revert/cancel": "revert_cancel",
+}
 
 
 class QuietServer(ThreadingHTTPServer):
@@ -3335,6 +4153,7 @@ class QuietServer(ThreadingHTTPServer):
 BRIDGE = None
 INJ = None
 CAP = None
+SCHED = None
 STATS = Stats()
 CTX = make_context()
 # Live view of which node each role currently holds. Seeded at startup and
@@ -3377,7 +4196,7 @@ def resolve_port_pins(args):
 
 
 def run(args):
-    global BRIDGE, INJ, CAP, PORT_BASE, PORT_HEAD, OPENER_WARN
+    global BRIDGE, INJ, CAP, SCHED, PORT_BASE, PORT_HEAD, OPENER_WARN
     base_from_env, head_from_env = resolve_port_pins(args)
     ports = [p for p in (args.port_base, args.port_head) if p] or discover_serial_ports() or DEFAULT_PORTS
     # Wireless-head topology: an explicit/remote head (tcp://…) is NOT a local
@@ -3548,6 +4367,25 @@ def run(args):
     phead = make_port("head", PORT_HEAD, STATS)
     BRIDGE = Bridge(pbase, phead, CTX, STATS, CAP)
     BRIDGE.start()
+    if HEAD_STATUS_ENABLED:
+        # Boot seed: a screen buffer saved before the last restart lets Half B
+        # start blinking immediately instead of waiting for the operator to
+        # touch the radio (a parked base sends no new chunks). A real chunk
+        # arriving any time supersedes it.
+        _seed, _had = _load_persisted_chunk()
+        if _seed is not None:
+            with HEAD_STATUS["lock"]:
+                HEAD_STATUS["last_chunk"] = _seed
+                # mark already-stale so the silence gate passes right away
+                HEAD_STATUS["last_chunk_t"] = time.monotonic() - HEAD_STATUS_SILENCE_S - 1.0
+            print("head status: boot-seeded last screen buffer (%d bytes)" % len(_seed))
+        # Half B: silence self-refresh keeps the slot-0 label blink alive on an
+        # idle radio (the base only sends new display chunks on change).
+        threading.Thread(target=head_status_refresh_loop, args=(BRIDGE,),
+                         daemon=True).start()
+        print("head status indicator ON: '%s' blinking in softkey slot 1 "
+              "(blink %.1fs; env RADIO_BRIDGE_HEAD_STATUS)"
+              % (HEAD_STATUS_LABEL, HEAD_STATUS_BLINK_S))
     INJ = Injector(BRIDGE, STATS)
     print("bridge up (cross-wired in software):")
     print("  base adapter %s  (on the base unit)" % PORT_BASE)
@@ -3560,11 +4398,22 @@ def run(args):
     print("web ui: http://0.0.0.0:%d" % LISTEN_PORT)
     if OPENER_WARN:
         print("!! fix the multi-opener warning above before relying on pass-through")
+    # Scheduled radio state manager: drives RIGCTL through
+    # RIG_OP, persists VFO + RPT-lit state into baselines for auto-revert.
+    SCHED = rs.SchedulerEngine(
+        RIGCTL, INJ, rs.ProfileStore(), rs.ScheduleStore(),
+        op_builder=RIG_OP,
+        active_vfo_getter=lambda: ACTIVE_VFO["vfo"],
+        xband_getter=(lambda: None if not CTX["last_status_t"]
+                      else (time.time() - CTX["last_rpt_lit_t"]) < 1.2),
+    )
+    SCHED.start()
     try:
         QuietServer(("0.0.0.0", LISTEN_PORT), Handler).serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        SCHED.stop()
         BRIDGE.stop()
         m = CAP.stop()
         if m:

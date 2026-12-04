@@ -68,11 +68,17 @@ Field map (decoded live by `radio_bridge.py` into `/json/state` `screen`):
 | `03 45` | scrolling screen line (zone list, date-time, etc.) |
 | `03 46` | 3-column channel/memory list line |
 | `01 1c` / `01 1d` | memory-list rows: name + counter |
-| `01 64` | softkey row (e.g. `V/M CALL MW SCAN MONI`) |
+| (softkey row) | **not a dedicated frame** — see below; it is the tail of a `00 68` full-screen display-buffer chunk |
 | `01 94` | blinking 3-char status field (`RPT` / blank) |
 
 - Frequencies are just decimal strings in a chunk — `\b\d{2,3}\.\d{3}\b` against
   the base stream extracts them with no font map.
+- **Correction (verified 2026-11-30):** the softkey row is *not* a `FE 01 64 … FD`
+  frame — there are zero such frames in any capture. The softkey labels
+  (`RPT  MONI` + trailing spaces) sit at the **tail of a large `FE 00 68 <~330 B> FD`
+  full-screen display-buffer chunk** that also carries the memory name, index and
+  meter fields (capture `bridge_20261128_234236`: 334-byte frame, label region at
+  offset ~303). The earlier `01 64` entry was an over-reading of the ASCII runs.
 - The `0x14–0x18` glyph stream is a one-shot full-range **font-ROM walk** (a
   self-test), not a live character channel: it sweeps the whole index space in a
   single episode, so its byte histogram is flat by construction. It contributes
@@ -135,6 +141,13 @@ The APRS side is a separate link, not part of the display protocol:
 - Where screen text lives (the ASCII buffer) and how to extract frequencies.
 - Base→head control echo, the status field, and GPS pass-through.
 - APRS-IS login + passcode, iGate forward/drop rules, and the RX-history pipeline.
+- **Live display injection (2026-11-30):** a well-formed `FE 00 68 … FD`
+  full-screen chunk written to the head unit's RX renders on the head **verbatim,
+  with no state validation** — a replayed frame captured in RPT mode showed
+  `RPT` in slot 1 while the radio was *not* in RPT mode, and an edited label
+  (`MONI`→`OPEN`) appeared in place of the original. The head renders whatever
+  buffer it last received; it does not cross-check against radio state. This is
+  the mechanism behind the on-head COM status indicator design.
 
 **Still open (needs more capture/labeling, not more code):**
 

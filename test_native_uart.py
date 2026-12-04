@@ -22,12 +22,14 @@ Checks:
          in the log), PORT_BASE == the pinned pty, PORT_HEAD == tcp://..., and a
          base frame reaches the fake head over the LAN link.
 """
-import json, os, pty, shutil, socket, subprocess, sys, tempfile, threading, time, tty
+import json, os, shutil, subprocess, sys, tempfile, time
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import radio_bridge as rb  # noqa: E402
+from test_helpers import raw_pty_pair  # noqa: E402
 
 WEB_PORT = 8897
 LINK_PORT = 18907
@@ -39,15 +41,6 @@ def check(name, cond):
     print(("PASS " if cond else "FAIL ") + name)
     if not cond:
         fails.append(name)
-
-
-def raw_pty_pair():
-    m, s = pty.openpty()
-    tty.setraw(m)
-    tty.setraw(s)
-    with os.fdopen(s) as f:
-        path = os.ttyname(s)
-    return m, path
 
 
 # ---------------------------------------------------------------------------
@@ -108,7 +101,7 @@ def test_resolve_pins():
 def test_leaf_none_for_non_usb():
     # A pinned native UART / pty has no USB leaf -> opened by fixed path, no
     # leaf-following, and save_role_map must not persist it (no real file).
-    m, path = raw_pty_pair()
+    m, path = raw_pty_pair(mode="tty")
     os.close(m)
     check("unit: usb_leaf_id(pty/ttyAMA0 stand-in) is None",
           rb.usb_leaf_id(path) is None)
@@ -132,10 +125,10 @@ def test_integration_native_base_remote_head():
     tmp = tempfile.mkdtemp(prefix="native_uart_")
 
     # base "UART" = a pty pair; the bridge opens the slave, we drive the master
-    base_master, base_path = raw_pty_pair()
+    base_master, base_path = raw_pty_pair(mode="tty")
 
     # fake head_link_server over its own pty (stands in for the head-link box CP210x)
-    head_master, head_slave = raw_pty_pair()
+    head_master, head_slave = raw_pty_pair(mode="tty")
     srv_env = dict(os.environ)
     srv_env.update(HEAD_LINK_SERIAL=head_slave, HEAD_LINK_PORT=str(LINK_PORT),
                    HEAD_LINK_TOKEN=TOKEN, HEAD_LINK_BAUD="38400")
@@ -160,15 +153,19 @@ def test_integration_native_base_remote_head():
         env=bridge_env, stdout=logf, stderr=subprocess.STDOUT)
 
     def get_state():
+        # urllib handles HTTP framing (headers + body across however many
+        # packets TCP delivers). A raw single recv() here used to return only
+        # the header packet on a loaded runner, json.loads blew up, and the
+        # test reported "bridge came up: FAIL" while the bridge was fine.
         try:
-            with socket.create_connection(("127.0.0.1", WEB_PORT), timeout=1) as s:
-                s.sendall(b"GET /json/state HTTP/1.0\r\nHost: x\r\n\r\n")
-                return json.loads(s.recv(65536).split(b"\r\n\r\n", 1)[1])
+            with urllib.request.urlopen(
+                    "http://127.0.0.1:%d/json/state" % WEB_PORT, timeout=2) as r:
+                return json.load(r)
         except Exception:
             return None
 
     state = None
-    deadline = time.time() + 12
+    deadline = time.time() + 30          # slow CI runners: give it real time
     while time.time() < deadline and not state:
         if proc.poll() is not None:
             break
@@ -180,6 +177,17 @@ def test_integration_native_base_remote_head():
     try:
         check("integ: bridge came up", bool(state))
         if state:
+            # The head link connects asynchronously (NetPort.ensure on first
+            # pump); wait for it to latch before asserting port states so a
+            # slow runner doesn't flake the "head link up" check.
+            d2 = time.time() + 10
+            while time.time() < d2 and not state.get("ports", {}).get("head_up"):
+                st2 = get_state()
+                if st2:
+                    state = st2
+                else:
+                    break
+                time.sleep(0.3)
             check("integ: PORT_BASE == pinned native path (no sniff)",
                   state.get("port_base") == base_path)
             check("integ: PORT_HEAD == LAN link",

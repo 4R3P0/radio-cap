@@ -17,7 +17,7 @@ Design (per user):
     and aprs2.net is AAAA-first, so we resolve A-records explicitly).
   - iGate is a SWITCH: forward RF->internet only while enabled. Default OFF.
 
-Verified facts this code relies on (see session 20261023_185003_039c61d9):
+Verified facts this code relies on (confirmed during bring-up):
   - Passcode algorithm: canonical aprsc/hessu (kKey 0x73e2). N0CALL=13023,
     TEST=29939, WB4APR=16563. SSID-stripped, uppercase, XOR hi<<8 ^ lo per
     byte-pair, mask 0x7fff.
@@ -55,7 +55,7 @@ RX capture plane (v1.1):
   RX history. The ring is a cursor optimization only, like the bridge's
   presslog: unique (source, boot_id, seq) on the DB side makes re-pulls safe.
 """
-import argparse, json, os, re, signal, socket, struct, sys, threading, time, uuid
+import argparse, json, os, re, signal, socket, sys, threading, time, uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # ---------------------------------------------------------------- passcode
@@ -908,7 +908,6 @@ def run_loopback_test():
     TNC2 parse, and iGate drop/forward decisions. Returns 0 on pass.
     Also runs a pty-based pipeline test: fake TNC2 lines fed through a
     Tnc2Reader into an IGate, verifying the full dispatch path."""
-    import tempfile, os, pty, io
     ok = True
     def check(name, cond, detail=""):
         nonlocal ok

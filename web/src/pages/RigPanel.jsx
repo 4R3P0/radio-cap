@@ -4,6 +4,7 @@ import { getRigState, getRigLog, rigExec, jpost, getRigPoll, setRigPoll, getRigR
   getCaptureList, captureDelete, toggleHeadPower } from '../lib/api.js';
 import { fmtFreqHz, fmtOffsetHz, mhzToHz, fmtRate, fmtCount, fmtTs } from '../lib/format.js';
 import { Pill, Panel, Kpi, Empty } from '../components/ui.jsx';
+import SchedulerPanel from './SchedulerPanel.jsx';
 
 /**
  * RADIO HEAD — the single unified control-head display.
@@ -525,7 +526,7 @@ export default function RadioHead({ state, up, busy, setBusy, notify, flash,
                     ? 'Head Power ON — click to send a short press (~2 s) and power the head OFF.'
                     : 'Head Power OFF — click to send a long press (~4 s) and power the head ON.'}
               onClick={toggleHeadPwr}>
-              💡 <span>Head Power</span>
+              <span>Head Power</span>
             </button>
           </div>
           {showHead ? (
@@ -549,6 +550,12 @@ export default function RadioHead({ state, up, busy, setBusy, notify, flash,
             onClick={() => expand.toggle()}>
             ▤ {expand.on ? 'Collapse all' : 'Expand all'}
           </button>
+          {/* COM Status: the on-head blinking "COM" softkey indicator. Toggles
+              the bridge's runtime gate (no restart). While ON it blinks in
+              softkey slot 1 every second and stands down automatically for
+              30 s whenever you touch the radio (button / knob / menu), so it
+              never fights the dial. OFF stops the injection entirely. */}
+          <ComStatusToggle state={state} notify={notify} />
         </div>
       </div>
 
@@ -569,6 +576,11 @@ export default function RadioHead({ state, up, busy, setBusy, notify, flash,
           sub={state ? `${fmtCount(state.polls)} polls seen` : 'connecting…'}
         />
       </div>
+
+      {/* Scheduled radio states — moved up from the page row (RadioPage) to
+          sit directly above the Live event log, under the link-rate cards.
+          Self-polls; needs only notify (shared toast channel). */}
+      <SchedulerPanel notify={notify} />
 
       {/* Streaming panels — moved up from the page row (RadioPage) to sit
           directly under the base→head / head→base cards, above the control
@@ -1013,6 +1025,47 @@ function useExpandAll() {
     setOn: (v) => expandAllStore.set(v),
     toggle: () => expandAllStore.set(!expandAllStore.get()),
   };
+}
+
+/* ================= COM Status toggle (on-head blinking label) ============
+ * The web switch for the bridge's COM softkey indicator. `state.head_status`
+ * comes from /json/state: { enabled, active, paused, label }. `enabled` is
+ * the env boot gate (RADIO_BRIDGE_HEAD_STATUS); when it is false the whole
+ * feature is off and this toggle is inert (the bridge refuses the POST).
+ * `active` is the runtime on/off this button drives. The blink also pauses
+ * itself for 30 s whenever the operator touches the radio, so the button's
+ * ON state is "armed", not "blinking right now" — the title explains that. */
+function ComStatusToggle({ state, notify }) {
+  const hs = (state && state.head_status) || null;
+  const enabled = !!(hs && hs.enabled);
+  const active = !!(hs && hs.active);
+  const label = (hs && hs.label) || 'COM';
+  const [busy, setBusy] = useState(false);
+  const toggle = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const r = await jpost('/json/head_status/toggle', { on: !active });
+      if (r && r.ok !== false) {
+        notify(true, `com status "${label}": ${!active ? 'on' : 'off'}`);
+      } else {
+        notify(false, `com status: ${(r && r.error) || 'toggle failed'}`);
+      }
+    } catch (e) { notify(false, `com status: ${e.message}`); }
+    finally { setBusy(false); }
+  }, [active, busy, label, notify]);
+  return (
+    <button type="button"
+      className={`expandbtn comstatus${active ? ' on' : ''}${!enabled ? ' disabled' : ''}`}
+      disabled={!enabled || busy}
+      title={enabled
+        ? active
+          ? `COM status "${label}" is ON — blinking in softkey slot 1 every second. It pauses automatically for 30 s whenever you touch the radio (button / knob / menu) so it never fights the dial. Click to stop.`
+          : `COM status "${label}" is OFF. Click to start the on-head blinking indicator.`
+        : 'COM status is disabled on the edge (RADIO_BRIDGE_HEAD_STATUS not set).'}>
+      COM Status <small>{!enabled ? 'off' : active ? 'ON' : 'OFF'}</small>
+    </button>
+  );
 }
 
 /* ================= numeric frequency keypad =================

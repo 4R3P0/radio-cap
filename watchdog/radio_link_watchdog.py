@@ -42,11 +42,19 @@ REMEDIES (only on confirmed wedge; each verified by the signal itself)
        /sys/bus/usb/devices/<base_leaf>/authorized (this kernel exposes no
        reset file and usbreset BBB/DDD has no devfs node; the toggle yields a
        genuine disconnect->detect->attach->authorize cycle, verified in dmesg).
-       The bridge is stopped first and restarted after.
-  BREAKER: per incident the ladder runs L1 then L2 (one each, VERIFY_S apart).
-  If the link is still down after both, the breaker trips: auto-fix stops,
-  "physical fault suspected" alert fires, and it re-arms after BREAKER_HOLD_S
-  (or immediately on recovery); a brand-new incident always restarts at L1.
+       The bridge is stopped first and restarted after — every exit path of
+       do_usb_reset() restores the bridge (hard invariant: L2 must never leave
+       radio-bridge down).
+       TOPOLOGY-AWARE: L2 only applies when the base role is a USB CP210x.
+       When the bridge pins RADIO_BRIDGE_BASE_DEVICE (native UART, e.g.
+       /dev/ttyAMA0) there is no USB leaf to re-plug — the ladder is [L1]
+       only and the breaker fires after a failed L1 with a UART-specific
+       physical-fault message.
+  BREAKER: per incident the ladder runs its levels (one each, VERIFY_S apart).
+  If the link is still down after the ladder, the breaker trips: auto-fix
+  stops, "physical fault suspected" alert fires, and it re-arms after
+  BREAKER_HOLD_S (or immediately on recovery); a brand-new incident always
+  restarts at L1.
 
 STATE (persisted to STATE_FILE so restarts don't reset the breaker)
   {mode, wedge_since, fixes:[epoch], fixes_hour_start, tripped,
@@ -59,7 +67,7 @@ ALERTS (one JSON object per line in ALERT_LOG + journal)
   link-breaker      {"fixes_in_window":N, "detail":"physical fault suspected — reseat/swap base USB cable or adapter"}
   mode-change       {"from":"ok","to":"radio-off"} / {"to":"ok"}
 """
-import json, os, re, sys, time, fcntl, subprocess, urllib.request, urllib.error, urllib.parse
+import json, os, re, time, fcntl, subprocess, urllib.request, urllib.error, urllib.parse
 
 # ------------------------------ config ---------------------------------
 # Repo root = the directory holding the parent of this watchdog/ package,
@@ -275,9 +283,12 @@ def classify(fault_start):
 def _base_ttyusb_id():
     """ttyUSB id of the base adapter (e.g. '0') by listing the base leaf's
     interface directory for its `ttyUSB<n>` symlink. '0' is falsy in Python,
-    so callers must test `is not None`."""
-    leaf = base_leaf().split("/")[-1]
-    devdir = os.path.join("/sys/bus/usb/devices", leaf)
+    so callers must test `is not None`. None when the base role has no USB
+    leaf (native UART)."""
+    leaf = base_leaf()
+    if not leaf:
+        return None
+    devdir = os.path.join("/sys/bus/usb/devices", leaf.split("/")[-1])
     try:
         entries = os.listdir(devdir)
     except OSError:
@@ -298,7 +309,11 @@ def scan_base_pattern(window_s):
     window_s seconds. Returns (n_eprot, n_reenum, details).
     Only the BASE-side leaf is counted (the head's cp210x has its own ttyUSB).
     A single sporadic -121 while the link still passes is normal wear; the
-    caller compares against MARGINAL_MIN_EPROTO / MARGINAL_REENUM."""
+    caller compares against MARGINAL_MIN_EPROTO / MARGINAL_REENUM.
+    Returns (0, 0, 'not applicable') when the base role has no USB leaf
+    (native UART) — there is nothing to scan for."""
+    if not base_leaf():
+        return (0, 0, "not applicable (base role is %s)" % base_device())
     try:
         boot_now, rows = _mono_dmesg()
         if boot_now is None:
@@ -306,7 +321,9 @@ def scan_base_pattern(window_s):
     except Exception:
         return (0, 0, "dmesg unreadable")
     base_id = _base_ttyusb_id()
-    seg = base_leaf().split("/")[-1]
+    seg = (base_leaf() or "").split("/")[-1]
+    if not seg:
+        return (0, 0, "not applicable (no base USB leaf)")
     cutoff = boot_now - window_s
     n_eprot = n_reenum = 0
     for ts, line in rows:
@@ -326,15 +343,41 @@ def scan_base_pattern(window_s):
     return (n_eprot, n_reenum, detail)
 
 # ------------------------------ remedies -------------------------------
+def _read_bridge_env():
+    """Best-effort parse of the radio-bridge unit's EnvironmentFile
+    (~/.radio-bridge.env; the unit runs as the edge-box service user). Returns a dict; {} on any
+    read error. Used to learn how the base role is wired (native UART vs USB)
+    WITHOUT importing bridge code."""
+    out = {}
+    try:
+        for line in open(os.path.expanduser("~/.radio-bridge.env")):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return out
+
+def base_device():
+    """What the base role is actually wired to. 'uart:<path>' when the bridge
+    pins RADIO_BRIDGE_BASE_DEVICE (native UART — no USB leaf exists), else
+    'usb' (the original CP210x topology, leaf from port_roles.json)."""
+    dev = _read_bridge_env().get("RADIO_BRIDGE_BASE_DEVICE", "")
+    return ("uart:%s" % dev) if dev else "usb"
+
 def base_leaf():
     """Stable USB leaf of the BASE adapter (e.g. 'usb1/1-1.1') from
-    port_roles.json. Falls back to the known base leaf on any read error."""
+    port_roles.json. None when the base role is not a USB device (native
+    UART — there is no leaf to re-plug) or the file is unreadable. Callers
+    must treat None as 'L2 not applicable'."""
+    if base_device() != "usb":
+        return None
     try:
         m = json.load(open(ROLE_FILE))
-        leaf = m.get("base") or ""
-        return leaf or "usb1/1-1.1"
+        return m.get("base") or None
     except Exception:
-        return "usb1/1-1.1"
+        return None
 
 def do_bridge_restart():
     try:
@@ -356,14 +399,27 @@ def do_usb_reset():
     disconnect->detect->attach->authorize cycle in dmesg. The bridge is
     stopped BEFORE the re-plug (its open fd + reconnect churn fights it) and
     restarted after. ok = device node present AND bridge HTTP back — a real
-    success criterion, not just 'HTTP was already up'."""
+    success criterion, not just 'HTTP was already up'.
+
+    HARD INVARIANT: this function must NEVER leave radio-bridge stopped —
+    every exit path restarts it (an L2 that kills the bridge turns one fault
+    into a 45 s outage per attempt and masks the real signal)."""
     leaf = base_leaf()
+    if not leaf:
+        # native UART (or unreadable roles): there is no USB device to
+        # re-plug. L2 is a no-op on this topology — report it, do nothing.
+        return False, "L2 not applicable: base role is %s (no USB leaf to re-plug)" \
+               % base_device()
     seg = leaf.split("/")[-1]
     devdir = "/sys/bus/usb/devices/%s" % seg
     auth = devdir + "/authorized"
     def wauth(v):
         subprocess.run(["sudo", "-n", "tee", auth], input=v, text=True,
                        capture_output=True, timeout=10)
+    def restart_bridge():
+        subprocess.run(["sudo", "-n", "systemctl", "start", BRIDGE_UNIT],
+                       capture_output=True, timeout=30)
+        time.sleep(10)           # bridge re-binds the ttys
     try:
         try:
             subprocess.run(["sudo", "-n", "systemctl", "stop", BRIDGE_UNIT],
@@ -371,21 +427,21 @@ def do_usb_reset():
         except Exception:
             pass
         if not os.path.exists(auth):
-            return False, "authorized node missing: %s" % auth
+            # stale leaf in port_roles.json (device moved / repowered) — the
+            # re-plug cannot happen; restore the bridge and report.
+            restart_bridge()
+            return False, "authorized node missing: %s (stale base leaf?)" % auth
         wauth("0")
         time.sleep(3)
         wauth("1")               # re-authorize; the port re-detects the adapter
         time.sleep(10)
-        subprocess.run(["sudo", "-n", "systemctl", "start", BRIDGE_UNIT],
-                       capture_output=True, timeout=30)
-        time.sleep(10)           # bridge re-binds the ttys
+        restart_bridge()
         ok = bridge_alive() and os.path.exists(devdir)
         return ok, "authorized-toggle %s -> dev_present=%s bridge_up=%s" % (
             seg, os.path.exists(devdir), bridge_alive())
     except Exception as e:
         try:                     # best-effort: never leave the bridge stopped
-            subprocess.run(["sudo", "-n", "systemctl", "start", BRIDGE_UNIT],
-                           capture_output=True, timeout=30)
+            restart_bridge()
         except Exception:
             pass
         return False, "authorized toggle exception: %r (bridge restart attempted)" % e
@@ -396,11 +452,23 @@ def attempt_fix(st, now):
     fix_seq resets to 0 on every NEW wedge/bridge-down entry (in step()), so a
     fresh incident always starts at L1 again.
     Returns the level run (1|2), or None when the ladder is exhausted
-    (L1+L2 already used and link still down) — main() then trips the breaker."""
+    (L1+L2 already used and link still down) — main() then trips the breaker.
+    On topologies where L2 cannot apply (base role = native UART: no USB leaf
+    to re-plug), the ladder is [L1] only — after a failed L1 it returns None
+    immediately so the breaker (with its physical-fault alert) fires without
+    waiting out a no-op L2."""
     seq = st.get("fix_seq", 0)
     if seq >= 2:
         return None
     level = 1 if seq == 0 else 2
+    if level == 2 and not base_leaf():
+        # nothing to re-plug on this topology; the failed L1 already proves
+        # a restart won't cure it — hand back to the breaker.
+        st["fix_seq"] = seq + 1
+        alert(st, "ladder-exhausted",
+              detail="L2 not applicable (base role is %s); L1 failed"
+                     % base_device())
+        return None
     if level == 1:
         ok, detail = do_bridge_restart()
         action = "systemctl restart %s" % BRIDGE_UNIT
@@ -502,8 +570,8 @@ def main():
         return
 
     st = load_state()
-    log("watchdog up: mode=%s tripped=%s leaf(base)=%s"
-        % (st["mode"], st["tripped"], base_leaf()))
+    log("watchdog up: mode=%s tripped=%s base=%s leaf=%s"
+        % (st["mode"], st["tripped"], base_device(), base_leaf()))
     prev_mode = st["mode"]
     if not bridge_alive():
         log("WARNING: bridge HTTP not reachable at %s — will keep monitoring" % BRIDGE_URL)
@@ -553,12 +621,19 @@ def main():
         elif decision == "break":
             st["tripped"] = True
             st["tripped_at"] = now
+            if base_leaf():
+                bdetail = ("L1 bridge restart and L2 USB re-plug both failed to "
+                           "recover the link — physical fault suspected; "
+                           "reseat/swap the base USB cable or adapter, or check "
+                           "the hub port.")
+            else:
+                bdetail = ("L1 bridge restart failed to recover the link and L2 "
+                           "cannot apply (base role is %s — no USB adapter to "
+                           "re-plug). Physical fault suspected on the native "
+                           "UART base link; check the UART wiring/power."
+                           % base_device())
             alert(st, "link-breaker",
-                  detail="L1 bridge restart and L2 USB re-plug both failed to "
-                         "recover the link — physical fault suspected; "
-                         "reseat/swap the base USB cable or adapter, or check "
-                         "the hub port. Auto-fix paused %ds."
-                         % int(BREAKER_HOLD_S))
+                  detail=bdetail + (" Auto-fix paused %ds." % int(BREAKER_HOLD_S)))
 
         if mode_after != prev_mode:
             log("mode: %s -> %s (base=%s head=%s http_down=%s)"
